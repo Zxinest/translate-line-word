@@ -15,6 +15,26 @@ import kotlin.test.assertTrue
  */
 class ConfigMigratorTest {
 
+    @Test
+    fun `v7 maps retired Tencent translator to AI Translate without duplicate comparison rows`() {
+        val legacy = "ai-plugin:default:hy-mt-translator"
+        val unified = "ai-plugin:default:ai-translator"
+        val other = "ai-plugin:default:deepseek-translator"
+        val config = Configuration.DEFAULT.copy(
+            configVersion = 7,
+            servicePresets = listOf(ServicePreset(
+                "test", "test", mapOf(ServiceRole.TRANSLATOR to legacy),
+                listOf(legacy, other, unified)
+            )),
+            disabledServices = setOf(legacy, other)
+        )
+        val migrated = ConfigMigrator.migrate(config, logger)
+        val preset = migrated.servicePresets.single()
+        assertEquals(unified, preset.selectedServices[ServiceRole.TRANSLATOR])
+        assertEquals(listOf(unified, other), preset.comparisonTranslatorIds)
+        assertEquals(setOf(other), migrated.disabledServices)
+    }
+
     private val logger = object : Logger {
         override fun debug(message: String) = Unit
         override fun info(message: String) = Unit

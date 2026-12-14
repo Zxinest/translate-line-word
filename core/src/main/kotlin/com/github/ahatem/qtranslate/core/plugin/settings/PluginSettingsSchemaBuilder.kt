@@ -2,6 +2,7 @@ package com.github.ahatem.qtranslate.core.plugin.settings
 
 import com.github.ahatem.qtranslate.api.plugin.Plugin
 import com.github.ahatem.qtranslate.api.plugin.PluginSettings
+import com.github.ahatem.qtranslate.api.settings.ConnectionSettingsEditor
 import com.github.ahatem.qtranslate.api.settings.PluginAction
 import com.github.ahatem.qtranslate.api.settings.Setting
 import com.github.ahatem.qtranslate.api.settings.SettingGroup
@@ -51,7 +52,7 @@ internal class PluginSettingsSchemaBuilder(
         val settingsClass = settingsInstance::class.java
 
         return try {
-            val schema  = buildSchema(settingsClass, pluginId).sortedBy { it.order }
+            val schema  = buildSchema(settingsInstance, pluginId).sortedBy { it.order }
             val actions = readActions(settingsClass)
             val groups  = buildGroups(settingsClass, schema, actions)
             PluginSettingsModel(settingsClass, schema, groups)
@@ -65,19 +66,26 @@ internal class PluginSettingsSchemaBuilder(
     // Field schema construction
     // -------------------------------------------------------------------------
 
-    private suspend fun buildSchema(settingsClass: Class<*>, pluginId: String): List<SettingSchema> =
-        settingsClass.declaredFields.mapNotNull { field ->
+    private suspend fun buildSchema(settings: PluginSettings.Configurable, pluginId: String): List<SettingSchema> {
+        // Connection fields are owned by the plugin. Display its resolved values after migrations.
+        val connectionKeys = (settings as? ConnectionSettingsEditor)?.connectionFields?.run {
+            setOfNotNull(baseUrl, apiKey, model, protocol, headers)
+        }.orEmpty()
+        return settings.javaClass.declaredFields.mapNotNull { field ->
             field.isAccessible = true
             val annotation = field.getAnnotation(Setting::class.java) ?: return@mapNotNull null
-            buildFieldSchema(field, annotation, pluginId)
+            val connectionValue = if (field.name in connectionKeys) field.get(settings) as? String else null
+            buildFieldSchema(field, annotation, pluginId, connectionValue)
         }
+    }
 
     private suspend fun buildFieldSchema(
         field: Field,
         annotation: Setting,
-        pluginId: String
+        pluginId: String,
+        liveValue: String?
     ): SettingSchema? {
-        val currentValue = pluginKeyValueStore.getValue(pluginId, field.name)
+        val currentValue = liveValue ?: pluginKeyValueStore.getValue(pluginId, field.name)
             ?: annotation.defaultValue.takeIf { it.isNotBlank() }
             ?: ""
 

@@ -7,26 +7,32 @@ import java.net.ServerSocket
 import java.net.Socket
 
 object SingleInstanceGuard {
+    private val desktop = InstancePort(49185)
+    fun tryLock(onFocusRequested: () -> Unit): Boolean = desktop.tryLock(onFocusRequested)
+    fun release() = desktop.release()
+}
 
-    private const val PORT = 49185
-    private const val FOCUS_SIGNAL = "FOCUS"
+/** A zero port lets a readiness check exercise the same handoff without focusing a user's app. */
+internal class InstancePort(private val port: Int) {
+    private val focusSignal = "FOCUS"
     private var serverSocket: ServerSocket? = null
 
 
     fun tryLock(onFocusRequested: () -> Unit): Boolean {
+        val targetPort = serverSocket?.localPort?.takeIf { port == 0 } ?: port
         return try {
-            serverSocket = ServerSocket(PORT, 1, InetAddress.getByName("localhost"))
+            val listener = ServerSocket(targetPort, 1, InetAddress.getByName("localhost"))
+            serverSocket = listener
             Thread {
                 while (true) {
                     // Checked before each accept, not only after a failure: release() closes
                     // this socket from another thread, and accept() on a closed socket throws
                     // immediately, which would otherwise spin the loop until the JVM exits.
-                    val socket = serverSocket
-                    if (socket == null || socket.isClosed) break
+                    if (listener.isClosed) break
                     runCatching {
-                        socket.accept().use { client ->
+                        listener.accept().use { client ->
                             val signal = client.getInputStream().bufferedReader().readLine()
-                            if (signal == FOCUS_SIGNAL) onFocusRequested()
+                            if (signal == focusSignal) onFocusRequested()
                         }
                     }
                 }
@@ -34,8 +40,8 @@ object SingleInstanceGuard {
             true
         } catch (_: BindException) {
             runCatching {
-                Socket(InetAddress.getByName("localhost"), PORT).use { socket ->
-                    PrintWriter(socket.getOutputStream(), true).println(FOCUS_SIGNAL)
+                Socket(InetAddress.getByName("localhost"), targetPort).use { socket ->
+                    PrintWriter(socket.getOutputStream(), true).println(focusSignal)
                 }
             }
             false

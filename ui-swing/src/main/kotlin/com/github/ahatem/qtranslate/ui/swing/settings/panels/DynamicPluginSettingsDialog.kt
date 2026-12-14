@@ -1,6 +1,10 @@
 package com.github.ahatem.qtranslate.ui.swing.settings.panels
 
 import com.formdev.flatlaf.util.UIScale
+import com.github.ahatem.qtranslate.api.settings.ConnectionSettingsEditor
+import com.github.michaelbull.result.Result
+import com.github.michaelbull.result.fold
+import kotlinx.coroutines.CancellationException
 import com.github.ahatem.qtranslate.ui.swing.shared.util.clearBorder
 import com.github.ahatem.qtranslate.api.plugin.PluginSettings
 import com.github.ahatem.qtranslate.core.localization.LocalizationManager
@@ -50,7 +54,7 @@ class DynamicPluginSettingsDialog(
     private val settingsModel: PluginSettingsModel,
     /** Live settings instance for @PluginAction invocation. May be null for plugins without actions. */
     private val settingsInstance: PluginSettings.Configurable? = null,
-    private val onSave: (Map<String, String>) -> Unit,
+    private val onSave: suspend (Map<String, String>) -> Result<Unit, ServiceError>,
     /**
      * Applies the values on screen and then asks each service whether it works, reporting one
      * line per service.
@@ -84,6 +88,7 @@ class DynamicPluginSettingsDialog(
         addActionListener { onTestClicked() }
     }
     private val testStatusLabel = JLabel().apply {
+        putClientProperty("html.disable", true)
         isVisible = false
         border = BorderFactory.createEmptyBorder(0, 8, 0, 8)
         font = font.deriveFont(font.size - 0.5f)
@@ -91,6 +96,11 @@ class DynamicPluginSettingsDialog(
 
     /** Cancelled with the dialog, so a slow check cannot outlive the window it reports into. */
     private val dialogScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    private var connectionPanel: ConnectionSettingsPanel? = null
+    private var saving = false
+
+    private fun formValues() = components.mapValues { it.value.getValue() } + connectionPanel?.values().orEmpty()
 
     private var rowIndex = 0
     private var buttonBar: JPanel? = null
@@ -100,8 +110,16 @@ class DynamicPluginSettingsDialog(
 
         val formPanel = buildScrollableFormPanel()
 
+        val connection = settingsInstance as? ConnectionSettingsEditor
+        val connectionKeys = connection?.connectionFields?.run { listOfNotNull(baseUrl, apiKey, model, protocol, headers).toSet() }.orEmpty()
+        if (connection != null) {
+            val initial = settingsModel.schema.associate { it.propertyName to it.currentValue }
+            connectionPanel = ConnectionSettingsPanel(connection, initial, dialogScope, { localizationManager.getString(it) }, ::onAnyFieldChanged)
+            addToPanel(formPanel, connectionPanel!!)
+        }
         settingsModel.groups.forEach { group ->
-            renderGroup(group, formPanel)
+            val visibleGroup = group.copy(fields = group.fields.filter { it.propertyName !in connectionKeys })
+            if (visibleGroup.fields.isNotEmpty() || visibleGroup.actions.isNotEmpty()) renderGroup(visibleGroup, formPanel)
         }
 
         // Bottom glue so content stays at the top
@@ -136,7 +154,7 @@ class DynamicPluginSettingsDialog(
         )
 
         // Apply initial showIf visibility
-        SwingUtilities.invokeLater { updateVisibility() }
+        SwingUtilities.invokeLater { updateVisibility(); connectionPanel?.start() }
 
         defaultCloseOperation = DISPOSE_ON_CLOSE
         minimumSize = Dimension(520, 320)
@@ -585,7 +603,7 @@ class DynamicPluginSettingsDialog(
     }
 
     private fun updateVisibility() {
-        val currentValues = components.mapValues { it.value.getValue() }
+        val currentValues = formValues()
         settingsModel.schema.forEach { setting ->
             val rule = setting.showIf ?: return@forEach
             val visible = currentValues[rule.propertyName] == rule.requiredValue
@@ -607,7 +625,7 @@ class DynamicPluginSettingsDialog(
             if (!valid) allValid = false
             applyValidationHighlight(comp.component, valid)
         }
-        saveButton.isEnabled = allValid
+        saveButton.isEnabled = allValid && !saving && connectionPanel?.valid() != false
     }
 
     private fun validateField(value: String, setting: SettingSchema): Boolean {
@@ -720,7 +738,7 @@ class DynamicPluginSettingsDialog(
      */
     private fun onTestClicked() {
         val test = onTestConnection ?: return
-        val values = components.mapValues { it.value.getValue() }
+        val values = formValues()
 
         testButton.isEnabled = false
         showTestStatus(localizationManager.getString("plugin_config.testing"), null)
@@ -796,7 +814,7 @@ class DynamicPluginSettingsDialog(
     }
 
     private fun onSaveClicked() {
-        val values = components.mapValues { it.value.getValue() }
+        val values = formValues()
         val missing = settingsModel.schema.filter { s ->
             s.isRequired && values[s.propertyName].isNullOrBlank()
         }
@@ -817,8 +835,26 @@ class DynamicPluginSettingsDialog(
             return
         }
 
-        onSave(values)
-        dispose()
+        if (saving) return
+        saving = true
+        testButton.isEnabled = false
+        saveButton.isEnabled = false
+        dialogScope.launch(Dispatchers.Swing) {
+            try {
+                withContext(Dispatchers.IO) { onSave(values) }.fold(
+                    success = { dispose() },
+                    failure = { showTestStatus(it.message, UIManager.getColor("Actions.Red") ?: Color.RED) }
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                showTestStatus(localizationManager.getString("connection_editor.save_failed"), UIManager.getColor("Actions.Red"))
+            } finally {
+                saving = false
+                testButton.isEnabled = true
+                revalidateAll()
+            }
+        }
     }
 
     private fun applyErrorHighlight(comp: JComponent?) {

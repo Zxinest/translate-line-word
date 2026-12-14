@@ -312,13 +312,24 @@ class PluginsPanel(
         actionBar.border = BorderFactory.createEmptyBorder(10, 16, 4, 16)
     }
 
+    private fun manifestText(plugin: PluginState, field: String, fallback: String): String {
+        val key = "bundled_plugins.${plugin.manifest.id.replace('-', '_')}_$field"
+        return localizationManager.getString(key).takeUnless { it == key } ?: fallback
+    }
+
+    private fun pluginName(plugin: PluginState) = manifestText(plugin, "name", plugin.manifest.name)
+
+    private fun pluginDescription(plugin: PluginState) = manifestText(plugin, "description", plugin.manifest.description)
+
     private fun refreshPluginRows() {
         if (!SwingUtilities.isEventDispatchThread()) {
             SwingUtilities.invokeLater(::refreshPluginRows)
             return
         }
         val category = categoryCombo.selectedItem as? PluginCategory ?: PluginCategory.ALL
-        val visiblePlugins = PluginPanelModel.filter(allPlugins, searchField.text, category)
+        val visiblePlugins = PluginPanelModel.filter(allPlugins, searchField.text, category) {
+            pluginName(it) + " " + pluginDescription(it)
+        }
         val selectedId = selectedPlugin?.id
         if (visiblePlugins.none { it.id == selectedId }) selectedPlugin = visiblePlugins.firstOrNull()
 
@@ -390,7 +401,7 @@ class PluginsPanel(
         val text = JPanel().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
             isOpaque = false
-            add(JLabel(plugin.manifest.name, icon, SwingConstants.LEADING).apply {
+            add(JLabel(pluginName(plugin), icon, SwingConstants.LEADING).apply {
                 font = font.deriveFont(Font.BOLD)
                 this.foreground = foreground
                 iconTextGap = 8
@@ -490,7 +501,7 @@ class PluginsPanel(
         else
             themedAppIcon(Icons.PLUGIN, 24)
 
-        val nameLabel = JLabel(plugin.manifest.name).apply {
+        val nameLabel = JLabel(pluginName(plugin)).apply {
             font = font.deriveFont(Font.BOLD, font.size + 2f)
         }
         val statusBadge = buildStatusBadge(plugin.status)
@@ -525,14 +536,14 @@ class PluginsPanel(
             .insets(14, 0, 0, 0).add(metadata)
 
         // ─ Description ────────────────────────────────────────────────────────
-        if (plugin.manifest.description.isNotBlank()) {
+        if (pluginDescription(plugin).isNotBlank()) {
             g.nextRow().spanLine().weightX(1.0).fill(GridBagConstraints.HORIZONTAL)
                 .insets(14, 0, 0, 0)
                 .add(buildDivider())
 
             // Non-editable JTextArea styled as a label — wraps automatically
             // because infoPanel tracks viewport width.
-            val desc = JTextArea(plugin.manifest.description).apply {
+            val desc = JTextArea(pluginDescription(plugin)).apply {
                 isEditable    = false
                 lineWrap      = true
                 wrapStyleWord = true
@@ -852,7 +863,7 @@ class PluginsPanel(
         if (pluginManager.isBundled(plugin.manifest.id)) return
         val confirmed = JOptionPane.showConfirmDialog(
             this,
-            localizationManager.getString("settings_plugins.uninstall_confirm_msg").format(plugin.manifest.name),
+            localizationManager.getString("settings_plugins.uninstall_confirm_msg").format(pluginName(plugin)),
             localizationManager.getString("settings_plugins.uninstall_confirm_title"),
             JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE
         ) == JOptionPane.YES_OPTION
@@ -867,18 +878,18 @@ class PluginsPanel(
                 if (model != null) {
                     DynamicPluginSettingsDialog(
                         owner               = SwingUtilities.getWindowAncestor(this@PluginsPanel),
-                        pluginName          = plugin.manifest.name,
+                        pluginName          = pluginName(plugin),
                         localizationManager = localizationManager,
                         settingsModel       = model,
                         settingsInstance    = instance,
                         onSave = { map ->
-                            scope.launch { pluginManager.applySettingsFromMap(plugin.manifest.id, map) }
+                            pluginManager.applySettingsFromMap(plugin.manifest.id, map)
                         }
                     ).isVisible = true
                 } else {
                     JOptionPane.showMessageDialog(this@PluginsPanel,
                         localizationManager.getString("settings_plugins.no_settings_msg"),
-                        plugin.manifest.name, JOptionPane.INFORMATION_MESSAGE)
+                        pluginName(plugin), JOptionPane.INFORMATION_MESSAGE)
                 }
             }
         }

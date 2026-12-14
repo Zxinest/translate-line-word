@@ -1,16 +1,37 @@
+<#
+.SYNOPSIS
+    Verify a local Windows portable ZIP using PowerShell 7 without admin rights.
+.DESCRIPTION
+    Supply the package version and directory. -ArchiveOnly checks entry names read-only
+    for known profile paths without unpacking or launching anything. The full check also
+    writes verified-extraction and runs both packaged readiness probes. Use only with
+    trusted builds. No model calls, credentials or fees. A failed check throws.
+#>
 param(
     [Parameter(Mandatory = $true)][string] $Version,
-    [Parameter(Mandatory = $true)][string] $PackageDirectory
+    [Parameter(Mandatory = $true)][string] $PackageDirectory,
+    [switch] $ArchiveOnly
 )
 
 $ErrorActionPreference = 'Stop'
 $package = (Resolve-Path -LiteralPath $PackageDirectory).Path
 $archive = Join-Path $package "QTranslate-$Version-windows-x64.zip"
 if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) { throw "Windows candidate archive is missing: $archive" }
+$zip = [IO.Compression.ZipFile]::OpenRead($archive)
+try {
+    foreach ($entry in $zip.Entries) {
+        $name = $entry.FullName.Replace('\', '/')
+        if ($name -match '(^|/)(datastore|plugins_data|logs)(/|$)|(^|/)personal-defaults\.json$|\.preferences_pb$') {
+            throw 'Portable ZIP contains a local profile or log path. Rebuild from a clean staging directory.'
+        }
+    }
+    Write-Host "Profile path check passed ($($zip.Entries.Count) entries)"
+} finally { $zip.Dispose() }
+if ($ArchiveOnly) { return }
 $extracted = Join-Path $package 'verified-extraction'
 Expand-Archive -LiteralPath $archive -DestinationPath $extracted
 $root = Join-Path $extracted 'QTranslate'
-foreach ($file in @('QTranslate.exe', 'runtime/bin/java.exe', 'app/QTranslate.jar',
+foreach ($file in @('QTranslate.exe', 'OfficeSelection.exe', 'runtime/bin/java.exe', 'app/QTranslate.jar',
         'portable-plugin-ids.txt', 'LICENSE', 'NOTICE.md')) {
     if (-not (Test-Path -LiteralPath (Join-Path $root $file) -PathType Leaf)) {
         throw "Windows candidate is missing $file"

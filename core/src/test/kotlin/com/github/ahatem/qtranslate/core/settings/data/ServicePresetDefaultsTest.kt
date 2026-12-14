@@ -64,9 +64,8 @@ class ServicePresetDefaultsTest {
 
         assertEquals(config.activeServicePresetId, config.getActivePreset()?.id)
         assertEquals(ConfigMigrator.CURRENT_VERSION, config.configVersion)
-        // The sentinel Main.kt's startup path treats as "no explicit choice yet" -- see the
-        // comment on Configuration.DEFAULT.interfaceLanguage.
-        assertEquals("", config.interfaceLanguage)
+        assertEquals("zh-CN", config.interfaceLanguage)
+        assertEquals("custom:mist", config.themeId)
     }
 
     @Test

@@ -312,10 +312,9 @@ class QuickCloseComparisonStateTest {
     fun `other events keep clearing comparisons`() {
         val source = File("src/main/kotlin/com/github/ahatem/qtranslate/core/main/mvi/MainStore.kt").readText()
         fun block(start: String, end: String) = source.substringAfter(start).substringBefore(end)
-        assertTrue(block("is MainIntent.UpdateInputText ->", "is MainIntent.SelectSourceLanguage").contains("clearComparisonState()"))
+        // Editing and Quick retranslation are exercised with two translators in MainStoreAutoCopyTest.
         assertTrue(block("is MainIntent.SelectSourceLanguage ->", "is MainIntent.SelectTargetLanguage").contains("clearComparisonState()"))
         assertTrue(block("is MainIntent.SelectTargetLanguage ->", "is MainIntent.ApplyCorrection").contains("clearComparisonState()"))
-        assertTrue(block("MainIntent.RetranslateQuickTranslate ->", "MainIntent.UndoTranslation").contains("clearComparisonState()"))
         assertTrue(source.contains(".collect { clearComparisonState() }"), "configuration changes still clear")
     }
 

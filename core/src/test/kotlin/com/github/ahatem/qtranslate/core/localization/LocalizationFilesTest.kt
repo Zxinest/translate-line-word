@@ -333,6 +333,7 @@ class LocalizationFilesTest {
          * short as it can be — every section on it is a section where a dead string can hide.
          */
         val RUNTIME_KEY_SECTIONS = setOf(
+            "bundled_plugins", // Manifest IDs supply localized name/description keys.
             "main_window_editor_context_menu",
             "main_window_main_menu",
             "language_editor",

@@ -40,7 +40,8 @@ internal object PluginPanelModel {
     fun filter(
         plugins: List<PluginState>,
         query: String,
-        category: PluginCategory
+        category: PluginCategory,
+        localizedText: (PluginState) -> String = { "" }
     ): List<PluginState> {
         val normalizedQuery = query.trim().lowercase()
         return plugins.asSequence()
@@ -48,6 +49,7 @@ internal object PluginPanelModel {
             .filter { plugin ->
                 normalizedQuery.isEmpty() || listOf(
                     plugin.manifest.name,
+                    localizedText(plugin),
                     plugin.manifest.author,
                     plugin.manifest.description,
                     plugin.manifest.id,

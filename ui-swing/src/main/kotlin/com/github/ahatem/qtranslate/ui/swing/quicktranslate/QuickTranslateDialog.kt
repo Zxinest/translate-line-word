@@ -53,7 +53,8 @@ class QuickTranslateDialog(
     private val onPinToggled: () -> Unit,
     private val onSourceLanguageSelected: (LanguageCode) -> Unit = {},
     private val onTargetLanguageSelected: (LanguageCode) -> Unit = {},
-    private val onSwapLanguages: () -> Unit = {}
+    private val onSwapLanguages: () -> Unit = {},
+    private val onOpenSettings: () -> Unit = {}
 ) : JDialog(null as Frame?, ModalityType.MODELESS), Renderable<QuickTranslateDialogState> {
 
     private companion object {
@@ -121,6 +122,7 @@ class QuickTranslateDialog(
     private val pinButton = createToolbarButton(iconManager, Icons.PIN, 14)
     private val listenButton = createToolbarButton(iconManager, Icons.SPEAK, 14)
     private val copyButton = createToolbarButton(iconManager, Icons.COPY, 14)
+    private val settingsButton = createToolbarButton(iconManager, Icons.SETTINGS, 14)
     private val closeButton = createToolbarButton(iconManager, Icons.CLOSE, 16)
 
     // content: one result viewport holding the primary provider, its definition,
@@ -157,7 +159,7 @@ class QuickTranslateDialog(
     private val popup = FloatingPopupBehavior(
         window = this,
         owner = owner,
-        minimumSize = Dimension(PopupSizing.minWidth(), PopupSizing.minHeight()),
+        minimumSize = Dimension(max(PopupSizing.minWidth(), topPanel.preferredSize.width + RESIZE_HANDLE_SIZE), PopupSizing.minHeight()),
         pinnedBorderWidth = PINNED_BORDER_WIDTH,
         resizeHandle = RESIZE_HANDLE_SIZE
     ).apply {
@@ -629,6 +631,9 @@ class QuickTranslateDialog(
     }
 
     private fun createTopPanel(): JPanel {
+        settingsButton.toolTipText = localizationManager.getString("main_window_main_menu.settings")
+        settingsButton.accessibleContext.accessibleName = settingsButton.toolTipText
+        settingsButton.addActionListener { onOpenSettings() }
         pinButton.addActionListener { onPinToggled() }
         listenButton.addActionListener {
             if (currentIsTtsPlaying) onStopListening() else onListen()
@@ -661,6 +666,7 @@ class QuickTranslateDialog(
             add(pinButton)
             add(listenButton)
             add(copyButton)
+            add(settingsButton)
 
             add(Box.createRigidArea(Dimension(6, 0)))
             add(separator)

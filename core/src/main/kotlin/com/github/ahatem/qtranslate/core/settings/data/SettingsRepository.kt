@@ -44,6 +44,23 @@ class SettingsRepository(
     private val json: Json,
     private val logger: Logger
 ) {
+    /** Local baseline for the Restore Defaults button and a fresh profile. */
+    internal val personalDefaults: Configuration by lazy { readPersonalDefaults() }
+
+    private fun readPersonalDefaults(): Configuration {
+        val file = File(appDataDirectory, "personal-defaults.json")
+        if (!file.isFile) return Configuration.DEFAULT
+        return try {
+            ConfigMigrator.migrate(json.decodeFromString<Configuration>(file.readText()), logger).withoutRetiredLayout()
+        } catch (e: IOException) {
+            logger.warn("Could not read personal defaults")
+            Configuration.DEFAULT
+        } catch (e: IllegalArgumentException) {
+            logger.warn("Could not decode personal defaults")
+            Configuration.DEFAULT
+        }
+    }
+
     private object Keys {
         val CONFIG_JSON = stringPreferencesKey("configuration_json")
         val DISABLED_PLUGIN_IDS = stringSetPreferencesKey("disabled_plugin_ids")
@@ -77,7 +94,7 @@ class SettingsRepository(
                     // handler below, which reached the same silent default by a longer route.
                     recoverFrom(stored, e)
                 }
-            } ?: Configuration.DEFAULT   // No stored config at all: a fresh install, not a failure.
+            } ?: personalDefaults
         }
         .catch { e ->
             // The store itself is unreadable — a truncated or corrupted file, rather than JSON

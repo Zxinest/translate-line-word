@@ -61,6 +61,14 @@ dependencies {
     testImplementation(kotlin("test"))
 }
 
+// Exercise the packaged plugin through the same class loader and settings manager as the desktop.
+val catalogTestPlugin = project(":plugins:ai-services").layout.buildDirectory.file("libs/ai-services.jar")
+tasks.test {
+    dependsOn(":plugins:ai-services:jar")
+    inputs.file(catalogTestPlugin)
+    systemProperty("catalog.test.plugin", catalogTestPlugin.get().asFile.absolutePath)
+}
+
 tasks.shadowJar {
     // Output: QTranslate.jar — the name users will see and double-click
     archiveBaseName.set("QTranslate")

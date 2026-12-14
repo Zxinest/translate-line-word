@@ -44,6 +44,16 @@ tasks.withType<Test>().configureEach {
     // Configure all test Gradle tasks to use JUnitPlatform.
     useJUnitPlatform()
 
+    if (project.name == "ui-swing") {
+        // UI assertions use English labels. The Windows composite Dialog font already covers
+        // Thai, so give fallback tests a Latin primary face rather than the machine's defaults.
+        // These properties affect test workers only, never the application.
+        systemProperty("user.language", "en")
+        systemProperty("user.country", "US")
+        systemProperty("swing.plaf.metal.userFont", "Arial-PLAIN-12")
+        systemProperty("swing.plaf.metal.controlFont", "Arial-PLAIN-12")
+    }
+
     // Log information about all test results, not only the failed ones.
     testLogging {
         events(

@@ -224,9 +224,9 @@ data class Configuration(
     /**
      * The language tag ("en", "fr", "ar", …) last selected as the target language.
      * Restored on startup so the app remembers the user's preferred language across sessions.
-     * Defaults to "en" (English) so new users see a sensible translation immediately.
+     * Defaults to Simplified Chinese.
      */
-    val preferredTargetLanguage: String = "en",
+    val preferredTargetLanguage: String = "zh-Hans",
 
     /**
      * The language tag last selected as the source language, or "auto" for auto-detect.
@@ -361,11 +361,9 @@ data class Configuration(
                 selectionReadSource          = SelectionReadSource.TRANSLATION,
                 legacySelectionIconEnabled   = null,
                 autoCheckForUpdates          = true,
-                // Blank, not "en": this is the sentinel Main.kt's startup path reads as "the user
-                // hasn't chosen a language yet" and resolves via OsLanguageDetector against the
-                // bundled locales, falling back to English only when none match. Defaulting this to
-                // an explicit "en" would skip that detection on every fresh install.
-                interfaceLanguage            = "",
+                // Fresh installations start in Chinese. The serializer's blank default above
+                // preserves OS detection for older saved configurations with no language field.
+                interfaceLanguage            = "zh-CN",
                 isInstantTranslationEnabled  = false,
                 autoCopyTranslation         = AutoCopyTranslation.OFF,
                 isSpellCheckingEnabled       = true,
@@ -380,7 +378,7 @@ data class Configuration(
                 isHistoryEnabled             = true,
                 clearHistoryOnExit           = false,
                 uiScale                      = 100,
-                themeId                      = "os_default",
+                themeId                      = "custom:mist",
                 uiFontConfig                 = FontConfig(name = "Inter", size = 13),
                 editorFontConfig             = FontConfig(name = "Inter", size = 15),
                 editorFallbackFontConfig     = FontConfig(name = FontConfig.AUTOMATIC, size = 15),

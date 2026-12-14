@@ -1,9 +1,9 @@
 {
   "id": "ai-plugin",
-  "name": "AI Services",
-  "version": "2.0.0",
+  "name": "AI 翻译服务",
+  "version": "2.3.1",
   "author": "Ahmed Hatem",
-  "description": "Translation, Summarization, Rewriting, Spell Checking, Dictionary, and Vision OCR powered by any OpenAI-compatible endpoint. Defaults to OpenRouter (300+ models, one API key). Configurable base URL supports OpenAI, Gemini, Mistral, Ollama, and more.",
-  "minApiVersion": "2.0.0",
+  "description": "连接模型平台或中转站，在模型目录中选择翻译模型，包括腾讯混元。也可单独配置 DeepSeek。",
+  "minApiVersion": "2.2.0",
   "icon": "assets/ai-icon.svg"
 }

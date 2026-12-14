@@ -12,11 +12,13 @@ import com.github.ahatem.qtranslate.api.translator.Translator
 import com.github.ahatem.qtranslate.core.audio.AudioPlayer
 import com.github.ahatem.qtranslate.core.document.DocumentTranslationUseCase
 import com.github.ahatem.qtranslate.core.history.HistoryRepository
+import com.github.ahatem.qtranslate.core.history.HistorySnapshot
 import com.github.ahatem.qtranslate.core.main.domain.usecase.CheckForUpdatesUseCase
 import com.github.ahatem.qtranslate.core.main.domain.usecase.FetchInlineDefinitionUseCase
 import com.github.ahatem.qtranslate.core.main.domain.usecase.HandleTextToSpeechUseCase
 import com.github.ahatem.qtranslate.core.main.domain.usecase.LookupWordUseCase
 import com.github.ahatem.qtranslate.core.main.domain.usecase.OcrAndTranslateUseCase
+import com.github.ahatem.qtranslate.core.main.domain.usecase.ParallelComparisonUseCase
 import com.github.ahatem.qtranslate.core.main.domain.usecase.PerformSpellCheckUseCase
 import com.github.ahatem.qtranslate.core.main.domain.usecase.RewriteUseCase
 import com.github.ahatem.qtranslate.core.main.domain.usecase.SearchImagesUseCase
@@ -41,6 +43,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.filterIsInstance
@@ -66,6 +69,195 @@ import kotlin.test.assertEquals
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainStoreAutoCopyTest {
+
+    @Test
+    fun `manual translate consumes the pending edit and still copies once`() = runTest {
+        val fixture = Fixture(this, AutoCopyTranslation.ALL, instant = true)
+        try {
+            fixture.store.dispatch(MainIntent.UpdateInputText("hello"))
+            runCurrent()
+            fixture.copiedAfter { fixture.store.dispatch(MainIntent.Translate()) }
+            advanceUntilIdle()
+            assertEquals(listOf("hello"), fixture.requests)
+            assertEquals(listOf("t:hello"), fixture.recordedCopies())
+        } finally {
+            fixture.cleanUp()
+        }
+    }
+
+    @Test
+    fun `closing a completed popup before debounce does not translate again`() = runTest {
+        val fixture = Fixture(this, AutoCopyTranslation.ALL, instant = true)
+        try {
+            fixture.store.dispatch(MainIntent.ShowQuickTranslate("hello"))
+            runCurrent()
+            fixture.store.dispatch(MainIntent.HideQuickTranslate)
+            advanceUntilIdle()
+            assertEquals(listOf("hello"), fixture.requests)
+            assertEquals(false, fixture.store.state.value.isQuickTranslateDialogVisible)
+        } finally {
+            fixture.cleanUp()
+        }
+    }
+
+    @Test
+    fun `dismiss before queued popup starts leaves the popup closed without a request`() = runTest {
+        val fixture = Fixture(this, AutoCopyTranslation.ALL)
+        try {
+            fixture.store.dispatch(MainIntent.ShowQuickTranslate("hello"))
+            fixture.store.dispatch(MainIntent.HideQuickTranslate)
+            advanceUntilIdle()
+            assertEquals(emptyList(), fixture.requests)
+            assertEquals(false, fixture.store.state.value.isQuickTranslateDialogVisible)
+            assertEquals(emptyList(), fixture.recordedCopies())
+        } finally {
+            fixture.cleanUp()
+        }
+    }
+
+    @Test
+    fun `restoring history supersedes pending typing without calling the provider`() = runTest {
+        val fixture = Fixture(this, AutoCopyTranslation.ALL, instant = true)
+        try {
+            fixture.store.dispatch(MainIntent.UpdateInputText("draft"))
+            runCurrent()
+            val entry = HistorySnapshot("hello", "saved", "en", "zh", "t")
+            fixture.store.dispatch(MainIntent.RestoreHistoryEntry(entry))
+            advanceUntilIdle()
+            assertEquals(emptyList(), fixture.requests)
+            assertEquals("saved", fixture.store.state.value.translatedText)
+        } finally {
+            fixture.cleanUp()
+        }
+    }
+
+    @Test
+    fun `cancel during debounce prevents a request but later edits still translate`() = runTest {
+        val fixture = Fixture(this, AutoCopyTranslation.ALL, instant = true)
+        try {
+            fixture.store.dispatch(MainIntent.UpdateInputText("draft"))
+            runCurrent()
+            fixture.store.dispatch(MainIntent.CancelTranslation)
+            advanceUntilIdle()
+            assertEquals(emptyList(), fixture.requests)
+            fixture.store.dispatch(MainIntent.UpdateInputText("second"))
+            fixture.store.dispatch(MainIntent.UpdateInputText("third"))
+            advanceUntilIdle()
+            assertEquals(listOf("third"), fixture.requests)
+            assertEquals("t:third", fixture.store.state.value.translatedText)
+        } finally {
+            fixture.cleanUp()
+        }
+    }
+
+    @Test
+    fun `superseded replacement cannot paste the new popup result`() = runTest {
+        val fixture = Fixture(this, AutoCopyTranslation.ALL, slowText = "first")
+        try {
+            fixture.store.dispatch(MainIntent.ReplaceWithTranslation("first"))
+            runCurrent()
+            assertEquals(true, fixture.store.state.value.isReplacingSelection)
+            fixture.copiedAfter { fixture.store.dispatch(MainIntent.ShowQuickTranslate("second")) }
+            advanceUntilIdle()
+            assertEquals(listOf("first", "second"), fixture.requests)
+            assertEquals(false, fixture.store.state.value.isReplacingSelection)
+            assertEquals(emptyList(), fixture.pastes())
+            assertEquals(listOf("t:second"), fixture.recordedCopies())
+        } finally {
+            fixture.cleanUp()
+        }
+    }
+
+    @Test
+    fun `cancel before replacement starts sends neither request nor paste`() = runTest {
+        val fixture = Fixture(this, AutoCopyTranslation.ALL)
+        try {
+            fixture.store.dispatch(MainIntent.ReplaceWithTranslation("first"))
+            fixture.store.dispatch(MainIntent.CancelTranslation)
+            advanceUntilIdle()
+            assertEquals(emptyList(), fixture.requests)
+            assertEquals(emptyList(), fixture.pastes())
+        } finally {
+            fixture.cleanUp()
+        }
+    }
+
+    @Test
+    fun `rapid selections retain only the latest request and preserve a pin`() = runTest {
+        val fixture = Fixture(this, AutoCopyTranslation.ALL)
+        try {
+            fixture.copiedAfter { fixture.store.dispatch(MainIntent.ShowQuickTranslate("start")) }
+            fixture.store.dispatch(MainIntent.ToggleQuickTranslateDialogPin)
+            fixture.copiedAfter {
+                repeat(20) { fixture.store.dispatch(MainIntent.ShowQuickTranslate("word $it")) }
+            }
+            advanceUntilIdle()
+            assertEquals(listOf("start", "word 19"), fixture.requests)
+            assertEquals("t:word 19", fixture.store.state.value.translatedText)
+            assertEquals(true, fixture.store.state.value.isQuickTranslateDialogPinned)
+            assertEquals(listOf("t:start", "t:word 19"), fixture.recordedCopies())
+        } finally {
+            fixture.cleanUp()
+        }
+    }
+
+    @Test
+    fun `late popup dismissal does not cancel the main request that took over`() = runTest {
+        val fixture = Fixture(this, AutoCopyTranslation.ALL, slowText = "main")
+        try {
+            fixture.copiedAfter { fixture.store.dispatch(MainIntent.ShowQuickTranslate("quick")) }
+            fixture.copiedAfter {
+                fixture.store.dispatch(MainIntent.UpdateInputText("main"))
+                fixture.store.dispatch(MainIntent.Translate())
+                runCurrent()
+                fixture.store.dispatch(MainIntent.HideQuickTranslate)
+            }
+            assertEquals(listOf("quick", "main"), fixture.requests)
+            assertEquals("t:main", fixture.store.state.value.translatedText)
+            assertEquals(false, fixture.store.state.value.isQuickTranslateDialogVisible)
+        } finally {
+            fixture.cleanUp()
+        }
+    }
+
+    @Test
+    fun `cancel a running popup and keep later edits functional`() = runTest {
+        val fixture = Fixture(this, AutoCopyTranslation.ALL, instant = true, slowText = "slow")
+        try {
+            fixture.store.dispatch(MainIntent.ShowQuickTranslate("slow"))
+            runCurrent()
+            assertEquals(true, fixture.store.state.value.isLoading)
+            fixture.store.dispatch(MainIntent.HideQuickTranslate)
+            fixture.store.dispatch(MainIntent.UpdateInputText("next"))
+            advanceUntilIdle()
+            assertEquals(listOf("slow", "next"), fixture.requests)
+            assertEquals("t:next", fixture.store.state.value.translatedText)
+            assertEquals(emptyList(), fixture.recordedCopies())
+        } finally {
+            fixture.cleanUp()
+        }
+    }
+
+    @Test
+    fun `editing or requesting another quick translation immediately clears comparison rows`() = runTest {
+        for (instant in listOf(false, true)) {
+            val fixture = Fixture(this, AutoCopyTranslation.ALL, instant = instant, compare = true)
+            try {
+                val store = fixture.store
+                fixture.copiedAfter { store.dispatch(MainIntent.ShowQuickTranslate("hello")) }
+                runCurrent()
+                assertEquals("other:hello", store.state.value.comparisonResults.single().text)
+                store.dispatch(MainIntent.RetranslateQuickTranslate)
+                assertEquals(emptyList(), store.state.value.comparisonResults)
+                runCurrent()
+                assertEquals("other:hello", store.state.value.comparisonResults.single().text)
+                store.dispatch(MainIntent.UpdateInputText("new input"))
+                assertEquals(emptyList(), store.state.value.comparisonResults)
+            } finally {
+                fixture.cleanUp()
+            }
+        }
+    }
 
     @Test
     fun `an eligible main translation emits one copy event carrying the result`() = runTest {
@@ -184,7 +376,7 @@ class MainStoreAutoCopyTest {
     }
 
     /**
-     * A MainStore wired to one translator. Auto-update checks are off and no TTS or OCR service
+     * A MainStore wired to test translators. Auto-update checks are off and no TTS or OCR service
      * is registered, so nothing reaches the network.
      *
      * The store observes several flows for the life of the application, so the fixture gives it a
@@ -195,18 +387,27 @@ class MainStoreAutoCopyTest {
         autoCopy: AutoCopyTranslation,
         failing: Boolean = false,
         blank: Boolean = false,
-        instant: Boolean = false
+        instant: Boolean = false,
+        slowText: String? = null,
+        compare: Boolean = false
     ) {
         private val scope = CoroutineScope(
             SupervisorJob() + testScope.coroutineContext[ContinuationInterceptor]!!
         )
         private val directory = Files.createTempDirectory("qtranslate-mainstore-autocopy").toFile()
         private val httpClient = HttpClient()
-        private val translator = EchoTranslator(failing, blank)
+        private val translator = EchoTranslator(failing, blank, slowText)
+        private val services = MutableStateFlow(buildMap<String, Service> {
+            put(translator.key, translator)
+            if (compare) put("other", EchoTranslator(false, false, null, key = "other"))
+        })
+        private val history = HistoryRepository(directory, SILENT_LOGGER, Json)
+        val requests get() = translator.requests
         private val preset = ServicePreset(
             id = "preset",
             name = "preset",
             selectedServices = mapOf(ServiceRole.TRANSLATOR to translator.key),
+            comparisonTranslatorIds = if (compare) listOf("other") else emptyList(),
         )
         private val settings = MutableStateFlow(
             Configuration.DEFAULT.copy(
@@ -217,15 +418,12 @@ class MainStoreAutoCopyTest {
                 isInstantTranslationEnabled = instant,
             )
         )
-        private val manager = ActiveServiceManager(
-            MutableStateFlow(mapOf<String, Service>(translator.key to translator)),
-            settings
-        )
+        private val manager = ActiveServiceManager(services, settings)
 
         val store = MainStore(
             scope = scope,
             settingsState = settings,
-            historyRepository = HistoryRepository(directory, SILENT_LOGGER, Json),
+            historyRepository = history,
             checkForUpdatesUseCase = CheckForUpdatesUseCase(
                 currentVersion = "0.0.0",
                 settingsState = settings,
@@ -236,7 +434,7 @@ class MainStoreAutoCopyTest {
             handleTextToSpeechUseCase = HandleTextToSpeechUseCase(manager, settings, SilentAudioPlayer, SILENT_FACTORY),
             performSpellCheckUseCase = PerformSpellCheckUseCase(manager, SILENT_FACTORY),
             selectActiveServiceUseCase = SelectActiveServiceUseCase(
-                activeServices = MutableStateFlow(mapOf<String, Service>(translator.key to translator)),
+                activeServices = services,
                 settingsState = settings,
                 activeServiceManager = manager,
                 scope = scope,
@@ -246,10 +444,11 @@ class MainStoreAutoCopyTest {
                 scope = scope,
                 settingsState = settings,
                 activeServiceManager = manager,
-                historyRepository = HistoryRepository(directory, SILENT_LOGGER, Json),
+                historyRepository = history,
                 summarizeUseCase = SummarizeUseCase(manager, SILENT_FACTORY),
                 rewriteUseCase = RewriteUseCase(manager, SILENT_FACTORY),
                 loggerFactory = SILENT_FACTORY,
+                parallelComparisonUseCase = ParallelComparisonUseCase(scope, manager, SILENT_FACTORY),
             ),
             swapLanguagesUseCase = SwapLanguagesUseCase(),
             ocrAndTranslateUseCase = OcrAndTranslateUseCase(manager, SILENT_FACTORY),
@@ -309,6 +508,9 @@ class MainStoreAutoCopyTest {
         fun recordedCopies(): List<String> =
             seen.filterIsInstance<MainEvent.CopyToClipboard>().map { it.text }
 
+        fun pastes(): List<String> =
+            seen.filterIsInstance<MainEvent.PasteTranslation>().map { it.translatedText }
+
         fun cleanUp() {
             recorder.cancel()
             emitted.cancel()
@@ -320,19 +522,25 @@ class MainStoreAutoCopyTest {
 
     private class EchoTranslator(
         private val failing: Boolean,
-        private val blank: Boolean
+        private val blank: Boolean,
+        private val slowText: String?,
+        override val key: String = "t"
     ) : Translator {
-        override val key = "t"
         override val name = key
         override val version = "test"
         override val supportedLanguages = SupportedLanguages.All
 
-        override suspend fun translate(request: TranslationRequest): Result<TranslationResponse, ServiceError> =
-            when {
+        val requests = mutableListOf<String>()
+
+        override suspend fun translate(request: TranslationRequest): Result<TranslationResponse, ServiceError> {
+            requests += request.text
+            if (request.text == slowText) delay(2000)
+            return when {
                 failing -> Err(ServiceError.NetworkError("down"))
                 blank -> Ok(TranslationResponse("   "))
                 else -> Ok(TranslationResponse("$key:${request.text}"))
             }
+        }
     }
 
     private object SilentAudioPlayer : AudioPlayer {

@@ -153,7 +153,7 @@ internal object HotkeyRecorderDialog {
         val specialKeysBtn = JButton("+").apply {
             isFocusable = false
             cursor      = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
-            toolTipText = "Set a special key"
+            toolTipText = localizer.getString("settings_hotkeys.select_special_key")
             putClientProperty("FlatLaf.style",
                 "arc: 0; margin: 2,6,2,6; borderWidth: 0; innerFocusWidth: 0; " +
                 "background: null")

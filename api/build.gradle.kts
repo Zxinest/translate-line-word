@@ -1,4 +1,4 @@
-version = "2.1.0"  // only bump when the API interface changes
+version = "2.2.0"  // adds the optional connection and model catalog settings editor
 
 plugins {
     id("buildsrc.convention.kotlin-jvm")

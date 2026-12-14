@@ -32,12 +32,13 @@ suspend fun runReleaseArtifactProbe(args: Array<String>) {
     val runningJar = File(ProbeLocation::class.java.protectionDomain.codeSource.location.toURI()).canonicalFile
     check(appJar == runningJar) { "Readiness check must run from the extracted QTranslate.jar" }
     val focusRequested = CountDownLatch(1)
-    check(SingleInstanceGuard.tryLock { focusRequested.countDown() }) { "Could not acquire packaged instance lock" }
+    val probeGuard = InstancePort(0)
+    check(probeGuard.tryLock { focusRequested.countDown() }) { "Could not acquire packaged instance lock" }
     try {
-        check(!SingleInstanceGuard.tryLock { }) { "Second instance was not rejected" }
+        check(!probeGuard.tryLock { }) { "Second instance was not rejected" }
         check(focusRequested.await(5, TimeUnit.SECONDS)) { "Second instance did not hand off focus" }
     } finally {
-        SingleInstanceGuard.release()
+        probeGuard.release()
     }
     check(File(distribution, "languages").isDirectory) { "Bundled languages directory is missing" }
     check(File(distribution, "themes").isDirectory) { "Bundled themes directory is missing" }

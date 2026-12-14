@@ -23,7 +23,10 @@ val LanguageCode.displayName: String
     else Locale.forLanguageTag(tag).getDisplayLanguage(Locale.ENGLISH)
 
 class AITranslatorService(
-    private val client: AIServiceClient
+    private val client: AIServiceClient,
+    override val key: String = "ai-translator",
+    override val name: String = "AI Translate",
+    private val hyMt: () -> HyMtTranslator? = { null }
 ) : Translator {
 
 
@@ -31,10 +34,8 @@ class AITranslatorService(
     // test worth offering here. The check itself is shared: one key, one endpoint, one model.
     override val metadata = ServiceMetadata(requiresConfiguration = true)
 
-    override suspend fun validate() = client.validate()
+    override suspend fun validate() = hyMt()?.validate() ?: client.validate()
 
-    override val key: String = "ai-translator"
-    override val name: String = "AI Translate"
     override val version: String = "1.0.0"
     override val iconPath: String = "assets/ai-icon.svg"
     override val supportedLanguages: SupportedLanguages = SupportedLanguages.All
@@ -42,7 +43,7 @@ class AITranslatorService(
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
     override suspend fun translate(request: TranslationRequest): Result<TranslationResponse, ServiceError> =
-        coroutineBinding {
+        hyMt()?.translate(request) ?: coroutineBinding {
             if (request.sourceLanguage == LanguageCode.AUTO) {
                 translateWithAutoDetect(request).bind()
             } else {

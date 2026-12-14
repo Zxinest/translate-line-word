@@ -28,14 +28,18 @@ import com.github.ahatem.qtranslate.ui.swing.shared.clipboard.CaptureResult
 import com.github.ahatem.qtranslate.ui.swing.shared.clipboard.ClipboardChangeMonitor
 import com.github.ahatem.qtranslate.ui.swing.shared.clipboard.ClipboardChangeMonitors
 import com.github.ahatem.qtranslate.ui.swing.shared.clipboard.SelectionCapture
+import com.github.ahatem.qtranslate.ui.swing.shared.clipboard.WindowsSelectionReader
 import com.github.ahatem.qtranslate.ui.swing.shared.clipboard.SystemClipboard
 import io.github.ahatem.qinput.AwtAccelerator
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.awt.Point
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -76,6 +80,11 @@ class MainGlobalKeyListener(
     private var backend: GlobalInputBackend? = null
     private val detector = DoubleCtrlDetector()
     private val gestureTracker = SelectionGestureTracker()
+    private val mouseCapture = AtomicReference<Job?>()
+
+    private fun cancelMouseCapture() {
+        mouseCapture.getAndSet(null)?.cancel()
+    }
     internal var copyInjector: CopyInjector = RobotCopyInjector(logger)
     private val neutralizer = TriggerNeutralizer(
         anyDown = { usages ->
@@ -194,6 +203,7 @@ class MainGlobalKeyListener(
             })
             val previous = runtimeState
             runtimeState = normalized
+            if (!normalized.selectionCaptureEnabled) cancelMouseCapture()
             // A tap armed before the disable must not pair with a tap after re-enable.
             if (!normalized.globalHotkeysEnabled && previous.globalHotkeysEnabled) detector.reset()
             if (!initialized.get()) return
@@ -248,6 +258,7 @@ class MainGlobalKeyListener(
                 degradedLeftovers = emptySet()
             } finally {
                 initialized.set(false)
+                cancelMouseCapture()
             }
         }
     }
@@ -367,7 +378,9 @@ class MainGlobalKeyListener(
     private fun desiredRegistrations(bindings: List<HotkeyBinding>): List<GlobalRegistration> {
         val seen = HashSet<String>()
         val out = ArrayList<GlobalRegistration>()
-        for (binding in bindings) {
+        // Settings can reorder bindings when a shortcut is edited. A duplicate must not
+        // silently turn the user's quick-translate shortcut into an image search.
+        for (binding in bindings.sortedBy { it.action != HotkeyAction.SHOW_QUICK_TRANSLATE }) {
             if (binding.scope != HotkeyScope.GLOBAL || !binding.isEnabled || !binding.hasBinding) continue
             val accelerator = acceleratorOrNull(binding)
             if (accelerator == null) {
@@ -470,6 +483,7 @@ class MainGlobalKeyListener(
             val nowMs = event.timestampMs.takeIf { it != Long.MIN_VALUE }
                 ?: (System.nanoTime() / 1_000_000)
             if (!detector.onControlReleased(nowMs, active)) return
+            cancelMouseCapture()
             scope.launch { handleSelectedText(onShowApp) }
         } else if (event.pressed) {
             detector.onOtherKeyPressed()
@@ -482,6 +496,7 @@ class MainGlobalKeyListener(
             // on an outside click even when the icon feature is off.
             onPointerPressed(event.location)
             if (event.button == MouseButtonId.LEFT) {
+                cancelMouseCapture()
                 if (shouldTrackSelectionAt(event.location)) {
                     gestureTracker.onPressed(event.location)
                 } else {
@@ -492,36 +507,51 @@ class MainGlobalKeyListener(
             }
             return
         }
-        val wasDrag = gestureTracker.onReleased()
         if (event.button != MouseButtonId.LEFT) return
+        val wasDrag = gestureTracker.onReleased(event.location)
         if (!wasDrag || !runtimeState.selectionCaptureEnabled) return
 
         val pointer = event.location
-        scope.launch {
+        // Publish before scheduling so a new press or an explicit hotkey can supersede this drag.
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             delay(SELECTION_SETTLE_DELAY_MS)
-            handleSelectedText { text ->
-                // Re-check the flag: it may have been disabled while capture was in flight.
-                if (text.isNotBlank() && runtimeState.selectionCaptureEnabled) {
-                    onSelectionDetected(text, pointer)
-                }
+            if (!initialized.get() || !runtimeState.selectionCaptureEnabled) return@launch
+            val result = captureSelection()
+            if (mouseCapture.get() !== coroutineContext[Job]) return@launch
+            if (result is CaptureResult.Success && runtimeState.selectionCaptureEnabled) {
+                onSelectionDetected(result.text, pointer)
+            } else if (result is CaptureResult.Failed) {
+                logger.info("Mouse selection capture did not complete (${result.reason})")
             }
         }
+        mouseCapture.getAndSet(job)?.cancel()
+        job.invokeOnCompletion { mouseCapture.compareAndSet(job, null) }
+        job.start()
     }
 
     /**
      * Selection-dependent capture flow shared by GLOBAL hotkeys and LOCAL Swing shortcuts:
-     * capture waits for the trigger to go physically neutral, then exactly one clean Copy runs.
+     * Read-only actions can read the selection directly. If Copy is needed, wait
+     * for the trigger to go physically neutral before injecting it.
      *
      * Neutralization is skipped only where the backend has no synchronous key-state query.
      */
     private suspend fun captureForHotkey(binding: HotkeyBinding) {
         val action = binding.action
         logger.debug("Hotkey activated: ${action.name}")
+        // Accessibility reads do not send Ctrl+C. They are safe even if a modifier
+        // is still held or the backend cannot confirm that the trigger was released.
+        if (action != HotkeyAction.REPLACE_WITH_TRANSLATION) {
+            directSelection()?.let {
+                dispatchText(action, it)
+                return
+            }
+        }
         if (backend?.capabilities?.keyState == true) {
             if (!neutralizer.awaitNeutral(binding)) {
                 logger.warn(
-                    "Trigger chord never released for ${action.name}; " +
-                        "capture failed without dispatch (${CaptureFailure.NEUTRALIZATION_TIMEOUT})"
+                    "Could not confirm key release for ${action.name}; " +
+                        "clipboard capture skipped (${CaptureFailure.NEUTRALIZATION_TIMEOUT})"
                 )
                 return
             }
@@ -529,10 +559,18 @@ class MainGlobalKeyListener(
             // No neutralization possible without a key-state query.
             logger.debug("Key-state query unavailable; capturing without trigger neutralization")
         }
-        routeResult(action, captureSelection())
+        val selection = if (action == HotkeyAction.REPLACE_WITH_TRANSLATION) captureSelection()
+            else captureClipboardSelection()
+        routeResult(action, selection)
     }
 
-    private suspend fun captureSelection(): CaptureResult {
+    private suspend fun directSelection(): String? =
+        if (selectionCaptureFactory == null) WindowsSelectionReader.read() else null
+
+    private suspend fun captureSelection(): CaptureResult =
+        directSelection()?.let(CaptureResult::Success) ?: captureClipboardSelection()
+
+    private suspend fun captureClipboardSelection(): CaptureResult {
         var outcome: CaptureResult = CaptureResult.Failed(CaptureFailure.CAPTURE_ERROR)
         selectionCapture.capture { outcome = it }
         return outcome
@@ -555,7 +593,7 @@ class MainGlobalKeyListener(
                 // Ordinary silence, not an operational error: logging it as a warning on
                 // every hotkey press with nothing selected would just be noise.
                 result.reason == CaptureFailure.COPY_UNCONFIRMED ->
-                    logger.debug("Copy unconfirmed for ${action.name}; not dispatching")
+                    logger.info("Copy unconfirmed for ${action.name}; no selection was passed to translation")
                 else ->
                     logger.warn("Capture failed for ${action.name} (${result.reason}); not dispatching")
             }
@@ -573,8 +611,10 @@ class MainGlobalKeyListener(
 
     /** The single dispatch decision shared by the global hotkey path and the LOCAL InputMap path. */
     private fun dispatchBinding(binding: HotkeyBinding) {
-        if (binding.action in SELECTIVE_ACTIONS) scope.launch { captureForHotkey(binding) }
-        else dispatchImmediate(binding.action)
+        if (binding.action in SELECTIVE_ACTIONS) {
+            cancelMouseCapture()
+            scope.launch { captureForHotkey(binding) }
+        } else dispatchImmediate(binding.action)
     }
 
     /**

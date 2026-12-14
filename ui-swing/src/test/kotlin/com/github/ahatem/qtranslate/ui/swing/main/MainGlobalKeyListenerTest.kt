@@ -501,6 +501,66 @@ class MainGlobalKeyListenerTest {
         assertEquals(0, harness.selections)
     }
 
+    private fun Harness.drag() {
+        backend.emit(GlobalInputEvent.MouseButton(MouseButtonId.LEFT, true, Point(0, 0)))
+        backend.emit(GlobalInputEvent.MouseButton(MouseButtonId.LEFT, false, Point(30, 30)))
+    }
+
+    private fun TestScope.dragHarness(copies: MutableList<Unit>): Harness {
+        val harness = Harness(scope = this, captureFactory = successCapture("word"))
+        harness.set(InputRuntimeState(selectionCaptureEnabled = true, bindings = imagesBinding()))
+        harness.listener.initialize()
+        harness.listener.copyInjector = recordInjector(copies)
+        return harness
+    }
+
+    @Test
+    fun `burst of 100 drag releases captures only the last selection`() = runTest {
+        val copies = mutableListOf<Unit>()
+        val harness = dragHarness(copies)
+        repeat(100) {
+            harness.drag()
+            advanceTimeBy(20)
+        }
+        advanceUntilIdle()
+        assertEquals(1, copies.size)
+        assertEquals(1, harness.selections)
+    }
+
+    @Test
+    fun `click or disable or shutdown during settle prevents copy`() = runTest {
+        val copies = mutableListOf<Unit>()
+        val harness = dragHarness(copies)
+        harness.drag()
+        advanceTimeBy(30)
+        harness.backend.emit(GlobalInputEvent.MouseButton(MouseButtonId.LEFT, true, Point(0, 0)))
+        advanceUntilIdle()
+        harness.drag()
+        advanceTimeBy(30)
+        harness.set(InputRuntimeState(selectionCaptureEnabled = false))
+        harness.set(InputRuntimeState(selectionCaptureEnabled = true))
+        advanceUntilIdle()
+        harness.drag()
+        advanceTimeBy(30)
+        harness.listener.shutdown()
+        advanceUntilIdle()
+        assertEquals(0, copies.size)
+        assertEquals(0, harness.selections)
+    }
+
+    @Test
+    fun `explicit selection hotkey supersedes pending mouse capture`() = runTest {
+        val copies = mutableListOf<Unit>()
+        val harness = dragHarness(copies)
+        harness.drag()
+        advanceTimeBy(30)
+        harness.emitHotkey(HotkeyAction.SHOW_IMAGES)
+        advanceUntilIdle()
+        assertEquals(listOf("word"), harness.imageQueries)
+        assertEquals(1, copies.size)
+        assertEquals(0, harness.selections)
+    }
+
     @Test
     fun `allowed left drag captures exactly once`() = runTest {
         val harness = Harness(scope = this, captureFactory = successCapture("word"))
@@ -1110,7 +1170,7 @@ class MainGlobalKeyListenerTest {
         advanceUntilIdle()
         assertTrue(injections.isEmpty())
         assertTrue(harness.imageQueries.isEmpty())
-        assertTrue(harness.logger.warns.any { it.contains("never released", ignoreCase = true) })
+        assertTrue(harness.logger.warns.any { it.contains("NEUTRALIZATION_TIMEOUT") })
     }
 
     @Test
@@ -1869,7 +1929,7 @@ class MainGlobalKeyListenerTest {
 
         assertTrue(injections.isEmpty(), "no Copy may be attempted after a neutralization timeout")
         assertTrue(harness.imageQueries.isEmpty(), "no action may dispatch after a timeout")
-        assertTrue(harness.logger.warns.any { it.contains("never released", ignoreCase = true) })
+        assertTrue(harness.logger.warns.any { it.contains("NEUTRALIZATION_TIMEOUT") })
     }
 
     /**

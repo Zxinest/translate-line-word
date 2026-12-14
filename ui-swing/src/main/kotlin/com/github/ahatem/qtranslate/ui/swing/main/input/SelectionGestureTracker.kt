@@ -31,7 +31,8 @@ class SelectionGestureTracker(
      * Ends the gesture. Returns true when the press had become a drag; always resets, so a
      * press without a matching release cannot leak held state into the next gesture.
      */
-    fun onReleased(): Boolean {
+    fun onReleased(point: Point? = null): Boolean {
+        if (point != null) onMoved(point)
         val wasDrag = start != null && dragged
         start = null
         dragged = false

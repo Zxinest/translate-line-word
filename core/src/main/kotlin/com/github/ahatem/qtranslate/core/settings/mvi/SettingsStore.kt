@@ -179,13 +179,7 @@ class SettingsStore(
     }
 
     private fun handleResetToDefaults() {
-        logger.info("Resetting working configuration to defaults")
-        _state.update { current ->
-            current.copy(
-                workingConfiguration = Configuration.DEFAULT,
-                isDirty = Configuration.DEFAULT != current.originalConfiguration
-            )
-        }
+        applyWorkingUpdate(settingsRepository.personalDefaults)
     }
 
     // -------------------------------------------------------------------------

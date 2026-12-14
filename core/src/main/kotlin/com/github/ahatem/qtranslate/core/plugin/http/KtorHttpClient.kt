@@ -16,6 +16,9 @@ import io.ktor.client.engine.ProxyBuilder
 import io.ktor.client.engine.http
 import io.ktor.client.engine.cio.*
 import io.ktor.client.plugins.*
+import io.ktor.client.plugins.api.SendingRequest
+import io.ktor.client.plugins.api.createClientPlugin
+import io.ktor.util.AttributeKey
 import io.ktor.client.plugins.compression.*
 import io.ktor.client.plugins.contentnegotiation.*
 import io.ktor.client.request.*
@@ -47,6 +50,26 @@ private const val TOO_MANY_REQUESTS = 429
 // Callers back off for however long this tells them, so a server's number is bounded, not believed.
 private const val MAX_RETRY_AFTER_SECONDS = 600
 
+// Ktor strips Authorization on cross-host redirects. Provider-specific key headers need the
+// same origin boundary (including the port); do not follow a redirect carrying these keys.
+private val apiKeyOrigin = AttributeKey<Triple<String, String, Int>>("plugin-api-key-origin")
+private val protectApiKeyRedirects = createClientPlugin("ProtectPluginApiKeyRedirects") {
+    onRequest { request, _ ->
+        if (listOf("x-api-key", "x-goog-api-key").any { request.headers.contains(it) }) {
+            val url = request.url.build()
+            request.attributes.put(apiKeyOrigin, Triple(url.protocol.name, url.host.lowercase(), url.port))
+        }
+    }
+    on(SendingRequest) { request, _ ->
+        request.attributes.getOrNull(apiKeyOrigin)?.let { expected ->
+            val url = request.url.build()
+            check(Triple(url.protocol.name, url.host.lowercase(), url.port) == expected) {
+                "Refused an API key redirect to another origin."
+            }
+        }
+    }
+}
+
 internal class KtorHttpClient(
     private val logger: Logger,
     private val json: Json = Json {
@@ -77,6 +100,7 @@ internal class KtorHttpClient(
 ) : SingleAttemptHttpClient, Closeable {
 
     private val client = KtorClient(engine) {
+        install(protectApiKeyRedirects)
         install(ContentNegotiation) {
             json(json)
         }

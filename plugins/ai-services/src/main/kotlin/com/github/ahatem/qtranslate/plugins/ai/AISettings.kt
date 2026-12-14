@@ -2,46 +2,31 @@ package com.github.ahatem.qtranslate.plugins.ai
 
 import com.github.ahatem.qtranslate.api.plugin.PluginSettings
 import com.github.ahatem.qtranslate.api.plugin.ServiceError
+import com.github.ahatem.qtranslate.api.plugin.HttpClient
+import com.github.ahatem.qtranslate.api.settings.ConnectionAddress
+import com.github.ahatem.qtranslate.api.settings.ConnectionFields
+import com.github.ahatem.qtranslate.api.settings.ConnectionModel
+import com.github.ahatem.qtranslate.api.settings.ConnectionSettingsEditor
+import com.github.michaelbull.result.Err
+import com.github.michaelbull.result.Result
 import com.github.ahatem.qtranslate.api.settings.Setting
 import com.github.ahatem.qtranslate.api.settings.SettingGroup
 import com.github.ahatem.qtranslate.api.settings.SettingGroups
 import com.github.ahatem.qtranslate.api.settings.SettingType
 
-/**
- * User-configurable settings for the AI Plugin.
- *
- * The plugin targets any **OpenAI-compatible** chat completions endpoint, which covers:
- * - **OpenRouter** (default) — unified gateway to 300+ models via a single API key
- *   (`https://openrouter.ai/api/v1`). Recommended for most users.
- * - **OpenAI** — `https://api.openai.com/v1`
- * - **Mistral** — `https://api.mistral.ai/v1`
- * - **Gemini** — `https://generativelanguage.googleapis.com/v1beta/openai`
- * - **Local Ollama** — `http://localhost:11434/v1`
- * - **Azure OpenAI**, LM Studio, and any other OpenAI-compatible server.
- *
- * Anthropic's native `/v1/messages` API is no longer supported directly; use
- * OpenRouter (`anthropic/claude-3-5-sonnet`) to access Anthropic models.
- *
- * Settings are organized into three groups visible in the plugin settings dialog:
- * - **Endpoint** — base URL and API key
- * - **Model** — model identifier
- * - **Advanced** — temperature, max tokens, custom headers (collapsed by default)
- */
+/** Text service settings shared by translation and the other AI text tools. */
 @SettingGroups(
-    SettingGroup(key = "endpoint", title = "Endpoint",         order = 10),
-    SettingGroup(key = "model",    title = "Model",            order = 20),
-    SettingGroup(key = "advanced", title = "Advanced",         order = 30,
+    SettingGroup(key = "endpoint", title = "服务连接",         order = 10),
+    SettingGroup(key = "model",    title = "模型",            order = 20),
+    SettingGroup(key = "deepseek", title = "DeepSeek 独立翻译服务", order = 25),
+    SettingGroup(key = "advanced", title = "高级设置",         order = 30,
                  collapsible = true, defaultCollapsed = true)
 )
 data class AISettings(
 
     @field:Setting(
-        label       = "Base URL",
-        description = "OpenAI-compatible endpoint. Default: OpenRouter — a single key gives access to 300+ models. " +
-                "You can also point this at OpenAI (https://api.openai.com/v1), " +
-                "Mistral (https://api.mistral.ai/v1), " +
-                "Gemini (https://generativelanguage.googleapis.com/v1beta/openai), " +
-                "local Ollama (http://localhost:11434/v1), or any compatible server.",
+        label       = "接口地址",
+        description = "填写含版本前缀的服务地址，例如 https://api.openai.com/v1 。",
         type         = SettingType.TEXT,
         defaultValue = "https://openrouter.ai/api/v1",
         group        = "endpoint",
@@ -50,10 +35,8 @@ data class AISettings(
     var baseUrl: String = "https://openrouter.ai/api/v1",
 
     @field:Setting(
-        label       = "API Key",
-        description = "Your API key for the selected endpoint. " +
-                "Get an OpenRouter key at openrouter.ai/keys. " +
-                "Leave blank for a local endpoint such as Ollama or LM Studio, which need none.",
+        label       = "API 密钥",
+        description = "填写所选服务的 API 密钥；本机 Ollama 等服务可留空。",
         type        = SettingType.PASSWORD,
         // Not marked required, though a hosted endpoint does need one. The dialog refuses to save
         // while a required field is blank, and that made a local endpoint impossible to configure
@@ -67,11 +50,8 @@ data class AISettings(
     var apiKey: String = "",
 
     @field:Setting(
-        label       = "Model",
-        description = "Exact model slug for your provider. For OpenRouter, use openrouter/free to " +
-                "automatically select an available free model, or copy a current slug from openrouter.ai/models. " +
-                "A 404 usually means that the model slug was renamed or removed. " +
-                "Direct provider examples: gpt-4o · gemini-2.5-flash · mistral-small-latest.",
+        label       = "模型 ID",
+        description = "从目录选择模型或填写服务商提供的模型 ID。",
         type         = SettingType.TEXT,
         defaultValue = "openrouter/free",
         isRequired   = true,
@@ -81,9 +61,8 @@ data class AISettings(
     var model: String = "openrouter/free",
 
     @field:Setting(
-        label       = "Temperature",
-        description = "Controls output randomness. 0.0 = deterministic, 2.0 = very creative. " +
-                "Recommended: 0.2 for translation/spell-check, 0.7 for summarization/rewriting.",
+        label       = "温度",
+        description = "控制输出随机性。部分模型或协议使用服务端默认值。",
         type         = SettingType.SLIDER,
         defaultValue = "0.3",
         minValue     = 0.0,
@@ -95,9 +74,8 @@ data class AISettings(
     var temperature: Double = 0.3,
 
     @field:Setting(
-        label       = "Max Tokens",
-        description = "Maximum number of tokens the model may generate. " +
-                "Increase for very long texts; decrease to reduce cost.",
+        label       = "最大输出 Token 数",
+        description = "控制单次请求的最大输出 Token 数。",
         type         = SettingType.NUMBER,
         defaultValue = "4096",
         minValue     = 1.0,
@@ -109,19 +87,77 @@ data class AISettings(
     var maxTokens: Int = 4096,
 
     @field:Setting(
-        label       = "Custom Headers (JSON)",
-        description = "Optional extra HTTP headers sent with every request, as a JSON object. " +
-                "The defaults below add OpenRouter site-attribution headers (harmless with other providers). " +
-                "Leave blank to send no extra headers.",
+        label       = "自定义请求头（JSON）",
+        description = "可选 JSON 对象，例如网关需要的附加请求头。",
         type         = SettingType.TEXTAREA,
-        defaultValue = """{"HTTP-Referer": "https://github.com/ahatem/QTranslate", "X-Title": "QTranslate", "X-OpenRouter-Title": "QTranslate"}""",
+        defaultValue = DEFAULT_HEADERS,
         rows         = 4,
         group        = "advanced",
         order        = 30
     )
-    var customHeaders: String = """{"HTTP-Referer": "https://github.com/ahatem/QTranslate", "X-Title": "QTranslate", "X-OpenRouter-Title": "QTranslate"}"""
+    var customHeaders: String = DEFAULT_HEADERS,
 
-) : PluginSettings.Configurable() {
+    @field:Setting(
+        label = "DeepSeek API 密钥",
+        description = "独立 DeepSeek 服务使用的密钥。",
+        type = SettingType.PASSWORD,
+        group = "deepseek",
+        order = 10
+    )
+    var deepseekApiKey: String = "",
+
+    @field:Setting(
+        label = "DeepSeek 模型",
+        description = "默认使用 deepseek-flash。",
+        defaultValue = "deepseek-flash",
+        group = "deepseek",
+        order = 20
+    )
+    var deepseekModel: String = "deepseek-flash",
+
+    @field:Setting(
+        label = "调用协议",
+        description = "文本请求使用的协议，可以按服务商要求覆盖。",
+        type = SettingType.DROPDOWN,
+        options = "$CHAT_FORMAT,$LEGACY_CHAT_FORMAT,$RESPONSES_FORMAT,$ANTHROPIC_FORMAT,$GEMINI_FORMAT",
+        defaultValue = CHAT_FORMAT, group = "endpoint", order = 5
+    )
+    var apiFormat: String = CHAT_FORMAT
+
+) : PluginSettings.Configurable(), ConnectionSettingsEditor {
+    internal var directoryHttp: HttpClient? = null
+    override val connectionFields get() = ConnectionFields("baseUrl", "apiKey", "model", "apiFormat", "customHeaders")
+    override val connectionPresets get() = ModelDirectory.presets
+    override val connectionProtocols get() = ModelDirectory.protocols
+    override suspend fun listConnectionModels(baseUrl: String, apiKey: String, protocol: String): Result<List<ConnectionModel>, ServiceError> {
+        val http = directoryHttp ?: return Err(ServiceError.ConfigurationError("模型目录尚未初始化。"))
+        return ModelDirectory.fetch(http, baseUrl, apiKey, protocol)
+    }
+    internal val endpointHost get() = runCatching { java.net.URI(baseUrl.trim()).host?.lowercase() }.getOrNull()
+
+
+
+    companion object {
+        const val DEFAULT_HEADERS = """{"HTTP-Referer": "https://github.com/ahatem/QTranslate", "X-Title": "QTranslate", "X-OpenRouter-Title": "QTranslate"}"""
+        const val CHAT_FORMAT = "OpenAI Chat Completions"
+        const val LEGACY_CHAT_FORMAT = "OpenAI Chat (max_tokens)"
+        const val RESPONSES_FORMAT = "OpenAI Responses"
+        const val ANTHROPIC_FORMAT = "Anthropic Messages"
+        const val GEMINI_FORMAT = "Gemini generateContent"
+    }
+
+    internal val isDeepSeekEndpoint: Boolean
+        get() = runCatching {
+            java.net.URI(baseUrl.trim()).host.equals("api.deepseek.com", ignoreCase = true)
+        }.getOrDefault(false)
+
+    internal fun deepSeekPreset(): AISettings = AISettings(
+        baseUrl = "https://api.deepseek.com",
+        apiKey = deepseekApiKey.trim(),
+        model = deepseekModel.trim(),
+        temperature = 0.2,
+        customHeaders = ""
+    )
 
     /**
      * Whether [baseUrl] points at something running on this machine or network.
@@ -134,16 +170,7 @@ data class AISettings(
      * another machine on the same LAN is the same privacy story as one served from this one.
      */
     val isLocalEndpoint: Boolean
-        get() = runCatching {
-            val host = java.net.URI(baseUrl.trim()).host?.lowercase() ?: return@runCatching false
-            host == "localhost" ||
-                host == "::1" ||
-                host.endsWith(".local") ||
-                host.startsWith("127.") ||
-                host.startsWith("10.") ||
-                host.startsWith("192.168.") ||
-                Regex("""^172\.(1[6-9]|2\d|3[01])\.""").containsMatchIn(host)
-        }.getOrDefault(false)
+        get() = ConnectionAddress.isLocal(baseUrl)
 
     /**
      * The error to report when no key is set, or null when none is needed.
@@ -152,13 +179,15 @@ data class AISettings(
      * from a key the provider rejected, and the two deserve different messages. A local endpoint
      * without a key is not a problem at all.
      */
-    fun missingKeyError(): ServiceError? =
-        if (apiKey.isBlank() && !isLocalEndpoint) {
-            ServiceError.ConfigurationError(
-                "No API key set for $baseUrl. Add one in Settings → Plugins → AI Plugin, " +
-                    "or point the endpoint at a local server such as Ollama, which needs no key."
-            )
-        } else {
-            null
-        }
+    internal fun addressError(): ServiceError.ConfigurationError? {
+        // Private-LAN HTTP is allowed only without credentials, including custom headers.
+        val credentials = if (customHeaders.isNotBlank() && customHeaders != DEFAULT_HEADERS) customHeaders else apiKey
+        return ModelDirectory.connectionError(baseUrl, credentials)
+    }
+
+    fun missingKeyError(): ServiceError? = addressError() ?: if (apiKey.isBlank() && !isLocalEndpoint) {
+        ServiceError.ConfigurationError("请在设置 → 插件 → AI Services 中填写此服务的 API 密钥，或配置本机服务。")
+    } else {
+        null
+    }
 }

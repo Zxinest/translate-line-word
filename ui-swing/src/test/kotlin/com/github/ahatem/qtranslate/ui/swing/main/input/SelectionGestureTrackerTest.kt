@@ -37,6 +37,14 @@ class SelectionGestureTrackerTest {
     }
 
     @Test
+    fun `release reports a drag even if the native move was dropped`() {
+        val tracker = SelectionGestureTracker()
+        tracker.onPressed(Point(10, 10))
+        assertTrue(tracker.onReleased(Point(90, 10)))
+        assertFalse(tracker.onReleased(Point(94, 10)))
+    }
+
+    @Test
     fun `release without press and move without press are inert`() {
         val tracker = SelectionGestureTracker()
         tracker.onMoved(Point(50, 50))

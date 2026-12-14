@@ -16,16 +16,16 @@ data class ChatCompletionRequest(
     @SerialName("model") val model: String,
     @SerialName("messages") val messages: List<ChatMessage>,
     @SerialName("temperature") val temperature: Double,
-    // Use only max_completion_tokens (the current standard field):
-    //  - Supported by OpenAI, OpenRouter, and Gemini's OpenAI-compat endpoint.
-    //  - Sending both max_tokens AND max_completion_tokens simultaneously causes HTTP 400 on
-    //    Gemini's endpoint ("cannot both be set"). max_tokens is deprecated on OpenRouter.
-    //  - Providers that don't yet recognise max_completion_tokens (older Ollama / Mistral)
-    //    silently ignore unknown fields rather than erroring, so single-field is safest.
-    // No Kotlin default here — the caller always passes an explicit value so encodeDefaults
-    // skipping doesn't accidentally drop this field from the serialized JSON.
-    @SerialName("max_completion_tokens") val maxCompletionTokens: Int
+    // Existing providers use max_completion_tokens; DeepSeek uses max_tokens.
+    // The caller sets exactly one limit; null fields are omitted from the JSON.
+    @SerialName("max_completion_tokens") val maxCompletionTokens: Int? = null,
+    // DeepSeek documents max_tokens and enables thinking unless explicitly disabled.
+    @SerialName("max_tokens") val maxTokens: Int? = null,
+    @SerialName("thinking") val thinking: ThinkingMode? = null
 )
+
+@Serializable
+data class ThinkingMode(val type: String)
 
 @Serializable
 data class ChatMessage(

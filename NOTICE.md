@@ -10,7 +10,9 @@ This Source Code Form is subject to the terms of the Mozilla Public
 License, v. 2.0. If a copy of the MPL was not distributed with this
 file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-The corresponding source code is available at https://github.com/ahatem/QTranslate.
+The corresponding source code for this Windows selection translation fork is available at
+https://github.com/Zxinest/translate-line-word. The upstream project is
+https://github.com/ahatem/QTranslate.
 
 ## Earlier revisions
 

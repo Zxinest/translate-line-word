@@ -9,33 +9,7 @@ import com.github.michaelbull.result.Err
 import com.github.michaelbull.result.Ok
 import com.github.michaelbull.result.Result
 
-/**
- * Entry point for the AI Plugin.
- *
- * Provides six AI-powered services backed by a single OpenAI-compatible chat
- * completions client ([AIServiceClient]):
- * - **AI Translate** — translates text between any language pair
- * - **AI Summarizer** — condenses text to short / medium / long summaries
- * - **AI Rewriter** — rewrites text in formal / casual / concise / detailed / simplified style
- * - **AI Spell Checker** — detects and highlights spelling, grammar, and punctuation errors
- * - **AI Dictionary** — full definitions, part-of-speech, phonetics, synonyms for any word
- * - **AI Vision OCR** — extracts text from images using vision-capable models
- *
- * All four services share one [AIServiceClient] instance that reads [AISettings]
- * via a lambda, so changes in Settings → Plugins take effect on the next API
- * call without any service rebuild.
- *
- * ### Endpoint
- * Defaults to **OpenRouter** (`https://openrouter.ai/api/v1`), a unified
- * OpenAI-compatible gateway with access to 300+ models from a single API key.
- * Users can override [AISettings.baseUrl] to point at any OpenAI-compatible server.
- *
- * ### Upgrading from an older version
- * Previous versions stored a `provider` key (Gemini / OpenAI / Mistral / Anthropic).
- * That key is no longer read. API keys (`apiKey`) and model names (`model`) carry
- * forward. Users who relied on the Gemini or Anthropic native endpoints should
- * either switch to OpenRouter or update the Base URL in plugin settings.
- */
+/** Provides configurable AI text services and an independent DeepSeek translator. */
 class AIPlugin : Plugin<AISettings> {
 
     private lateinit var pluginContext: PluginContext
@@ -48,14 +22,18 @@ class AIPlugin : Plugin<AISettings> {
     override suspend fun initialize(context: PluginContext): Result<Unit, ServiceError> {
         pluginContext = context
 
-        settings = AISettings(
+        settings = migrateLegacyHyConnection(AISettings(
+            apiFormat     = context.settings.getString(KEY_API_FORMAT) ?: AISettings.CHAT_FORMAT,
             baseUrl       = context.settings.getString(KEY_BASE_URL) ?: AISettings().baseUrl,
             apiKey        = context.secrets.get(KEY_API_KEY) ?: "",
             model         = context.settings.getString(KEY_MODEL) ?: AISettings().model,
             temperature   = context.settings.getDouble(KEY_TEMPERATURE, 0.3),
             maxTokens     = context.settings.getInt(KEY_MAX_TOKENS, 4096),
-            customHeaders = context.settings.getString(KEY_CUSTOM_HEADERS) ?: AISettings().customHeaders
-        )
+            customHeaders = context.settings.getString(KEY_CUSTOM_HEADERS) ?: AISettings().customHeaders,
+            deepseekApiKey = context.secrets.get(KEY_DEEPSEEK_API_KEY).orEmpty(),
+            deepseekModel = context.settings.getString(KEY_DEEPSEEK_MODEL) ?: AISettings().deepseekModel
+        ))
+
 
         serviceClient = AIServiceClient(
             pluginContext = context,
@@ -88,12 +66,19 @@ class AIPlugin : Plugin<AISettings> {
         val error = validateSettings(settings)
         if (error != null) return Err(error)
 
+        pluginContext.settings.put(KEY_API_FORMAT, settings.apiFormat)
         pluginContext.settings.put(KEY_BASE_URL, settings.baseUrl)
         pluginContext.secrets.put(KEY_API_KEY, settings.apiKey)
         pluginContext.settings.put(KEY_MODEL, settings.model)
         pluginContext.settings.put(KEY_TEMPERATURE, settings.temperature)
         pluginContext.settings.put(KEY_MAX_TOKENS, settings.maxTokens)
         pluginContext.settings.put(KEY_CUSTOM_HEADERS, settings.customHeaders)
+        if (settings.deepseekApiKey.isBlank()) {
+            pluginContext.secrets.remove(KEY_DEEPSEEK_API_KEY)
+        } else {
+            pluginContext.secrets.put(KEY_DEEPSEEK_API_KEY, settings.deepseekApiKey.trim())
+        }
+        pluginContext.settings.put(KEY_DEEPSEEK_MODEL, settings.deepseekModel.trim())
 
         this.settings = settings
 
@@ -109,16 +94,56 @@ class AIPlugin : Plugin<AISettings> {
     }
 
     override suspend fun shutdown() {
-        pluginContext.logger.info("AI Plugin shutting down")
+        pluginContext.logger.info("AI Plugin shutting down")
+
     }
 
     override fun getServices(): List<Service> = activeServices
 
-    override fun getSettings(): AISettings = settings
+    override fun getSettings(): AISettings = settings.also { it.directoryHttp = httpClient }
+
+    private suspend fun migrateLegacyHyConnection(current: AISettings): AISettings {
+        if (pluginContext.settings.getBoolean(KEY_HY_MIGRATED, false)) return current
+        val legacyKey = pluginContext.secrets.get(KEY_HY_MT_API_KEY)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return current
+        // Adopt the old Key only if the general connection is still the factory default.
+        val defaults = AISettings()
+        if (current.apiKey.isNotBlank() || current.baseUrl != defaults.baseUrl ||
+            current.model != defaults.model || current.apiFormat != defaults.apiFormat ||
+            current.customHeaders != defaults.customHeaders) {
+            pluginContext.settings.put(KEY_HY_MIGRATED, true)
+            return current
+        }
+        val migrated = current.copy(
+            baseUrl = HyMtTranslator.TOKENHUB_URL,
+            apiKey = legacyKey,
+            model = "hy-mt2-pro",
+            apiFormat = AISettings.LEGACY_CHAT_FORMAT,
+            customHeaders = ""
+        )
+        pluginContext.settings.put(KEY_BASE_URL, migrated.baseUrl)
+        pluginContext.settings.put(KEY_MODEL, migrated.model)
+        pluginContext.settings.put(KEY_API_FORMAT, migrated.apiFormat)
+        pluginContext.settings.put(KEY_CUSTOM_HEADERS, migrated.customHeaders)
+        pluginContext.secrets.put(KEY_API_KEY, migrated.apiKey)
+        pluginContext.settings.put(KEY_HY_MIGRATED, true)
+        return migrated
+    }
 
     private fun buildServices() {
         activeServices = listOf(
-            AITranslatorService(client = serviceClient),
+            AITranslatorService(client = serviceClient, hyMt = {
+                val current = settings
+                if (current.model.trim() == "hy-mt2-pro" && ModelDirectory.isTokenHub(current.endpointHost) &&
+                    current.addressError() == null && current.apiFormat in listOf(AISettings.CHAT_FORMAT, AISettings.LEGACY_CHAT_FORMAT)) {
+                    HyMtTranslator(httpClient, current.baseUrl.trim().trimEnd('/')) { current.apiKey }
+                } else null
+            }),
+            AITranslatorService(
+                client = AIServiceClient(pluginContext, httpClient) { settings.deepSeekPreset() },
+                key = "deepseek-translator",
+                name = "DeepSeek"
+            ),
             AISummarizerService(client = serviceClient),
             AIRewriterService(client = serviceClient),
             AISpellCheckerService(client = serviceClient),
@@ -128,23 +153,30 @@ class AIPlugin : Plugin<AISettings> {
     }
 
     private fun validateSettings(settings: AISettings): ServiceError.ValidationError? = when {
-        settings.baseUrl.isBlank() ->
-            ServiceError.ValidationError("Base URL must not be empty.")
+        settings.addressError() != null ->
+            ServiceError.ValidationError(requireNotNull(settings.addressError()).message)
         settings.model.isBlank() ->
-            ServiceError.ValidationError("Model name must not be empty.")
+            ServiceError.ValidationError("请选择模型或填写模型 ID。")
+        settings.deepseekModel.isBlank() ->
+            ServiceError.ValidationError("请填写 DeepSeek 模型 ID。")
         settings.temperature !in 0.0..2.0 ->
-            ServiceError.ValidationError("Temperature must be between 0.0 and 2.0.")
+            ServiceError.ValidationError("温度范围为 0 至 2。")
         settings.maxTokens < 1 ->
-            ServiceError.ValidationError("Max Tokens must be at least 1.")
+            ServiceError.ValidationError("最大输出 Token 数至少为 1。")
         else -> null
     }
 
     private companion object {
+        const val KEY_API_FORMAT = "apiFormat"
+        const val KEY_HY_MT_API_KEY = "hyMtApiKey"
+        const val KEY_HY_MIGRATED = "legacyHyConnectionMigrated"
         const val KEY_BASE_URL       = "baseUrl"
         const val KEY_API_KEY        = "apiKey"
         const val KEY_MODEL          = "model"
         const val KEY_TEMPERATURE    = "temperature"
         const val KEY_MAX_TOKENS     = "maxTokens"
         const val KEY_CUSTOM_HEADERS = "customHeaders"
+        const val KEY_DEEPSEEK_API_KEY = "deepseekApiKey"
+        const val KEY_DEEPSEEK_MODEL = "deepseekModel"
     }
 }

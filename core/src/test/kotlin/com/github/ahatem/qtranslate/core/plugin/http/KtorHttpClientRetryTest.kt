@@ -62,6 +62,24 @@ class KtorHttpClientRetryTest {
         ownsEngine = false
     )
 
+    @Test
+    fun `native provider API keys cannot follow redirects to another origin`() = runTest {
+        for (header in listOf("x-api-key", "x-goog-api-key")) {
+            val hosts = mutableListOf<String>()
+            val engine = MockEngine { request ->
+                hosts += request.url.host
+                if (request.url.host == "api.example.invalid") {
+                    respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "https://other.example.invalid/models"))
+                } else respond("[]")
+            }
+            clientOn(engine).use { client ->
+                val result = client.get("https://api.example.invalid/v1/models", mapOf(header to "fixture"))
+                assertTrue(result.isErr)
+                assertEquals(listOf("api.example.invalid"), hosts)
+            }
+        }
+    }
+
     /** An RFC 1123 HTTP-date [seconds] from now, the form `Retry-After` also allows. */
     private fun httpDateFromNow(seconds: Long): String =
         DateTimeFormatter.RFC_1123_DATE_TIME.format(ZonedDateTime.now(ZoneOffset.UTC).plusSeconds(seconds))

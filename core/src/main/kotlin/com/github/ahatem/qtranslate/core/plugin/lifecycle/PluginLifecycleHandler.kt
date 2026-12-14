@@ -280,6 +280,9 @@ internal class PluginLifecycleHandler(
 
         } catch (e: Throwable) {
             logger.error("Unexpected exception shutting down plugin '${container.id}'", e)
+        } finally {
+            // Release the plugin JAR after its last callback, including on Windows.
+            (container.classLoader as? java.net.URLClassLoader)?.close()
         }
     }
 }

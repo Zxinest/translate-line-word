@@ -108,12 +108,17 @@ class SelectionCapture(
             return CopyOutcome.InjectionFailed
         }
 
+        // An immediate copy needs just one text read. The signature fallback already
+        // reads clipboard data itself, so avoid an extra hash on that path.
+        val alreadyChanged = changeMonitor !is SignatureClipboardChangeMonitor &&
+            changeMonitor.hasChangedSince(token)
         var waited = 0L
         while (true) {
-            // Forces delayed-rendering sources to actually render; the outcome is discarded
-            // since nothing is confirmed changed yet.
-            runCatching { clipboard.readText() }
-            if (changeMonitor.hasChangedSince(token)) {
+            if (!alreadyChanged) {
+                // Some applications render only on demand. Never use this unconfirmed read.
+                runCatching { clipboard.readText() }
+            }
+            if (alreadyChanged || changeMonitor.hasChangedSince(token)) {
                 // Only now does a read failure mean the capture failed, not that there was
                 // nothing to read.
                 return when (val read = readConfirmedText()) {

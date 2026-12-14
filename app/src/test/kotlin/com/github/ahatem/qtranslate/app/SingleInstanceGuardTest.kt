@@ -10,12 +10,13 @@ class SingleInstanceGuardTest {
     @Test
     fun `second instance sends focus request and exits`() {
         val focused = CountDownLatch(1)
-        assertTrue(SingleInstanceGuard.tryLock { focused.countDown() })
+        val guard = InstancePort(0)
+        assertTrue(guard.tryLock { focused.countDown() })
         try {
-            assertFalse(SingleInstanceGuard.tryLock { })
+            assertFalse(guard.tryLock { })
             assertTrue(focused.await(5, TimeUnit.SECONDS))
         } finally {
-            SingleInstanceGuard.release()
+            guard.release()
         }
     }
 }

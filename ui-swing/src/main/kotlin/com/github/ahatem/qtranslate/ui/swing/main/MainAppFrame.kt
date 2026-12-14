@@ -170,7 +170,7 @@ class MainAppFrame(
         DragOverlay(this) { localizer.getString("main_window.drop_hint") }
     }
 
-    private val quickTranslateDialog by lazy {
+    private val quickTranslateDialog: QuickTranslateDialog by lazy {
         QuickTranslateDialog(
             owner = this,
             iconManager = iconManager,
@@ -219,6 +219,12 @@ class MainAppFrame(
             },
             onSwapLanguages = {
                 mainStore.dispatch(MainIntent.SwapLanguages)
+            },
+            onOpenSettings = {
+                mainStore.dispatch(MainIntent.HideQuickTranslate)
+                quickTranslateDialog.isVisible = false
+                showAndFocus()
+                openSettingsDialog()
             }
         )
     }
@@ -300,7 +306,7 @@ class MainAppFrame(
                     localizationManager = localizer,
                     settingsModel = model,
                     settingsInstance = instance,
-                    onSave = { values -> appScope.launch { pluginManager.applySettingsFromMap(plugin.id, values) } },
+                    onSave = { values -> pluginManager.applySettingsFromMap(plugin.id, values) },
                     onTestConnection = if (!canTest) null else { values ->
                         // Applied first so the test uses what is on screen, not what was saved
                         // last time — testing a key you have just typed is the whole point.
@@ -314,6 +320,8 @@ class MainAppFrame(
 
     /** Returns true when the active Swing window belongs to this process. */
     private fun isQTranslateWindowActive(): Boolean {
+        com.github.ahatem.qtranslate.ui.swing.shared.clipboard.WindowsSelectionReader.isAppInForeground()
+            ?.let { return it }
         val activeWindow = KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow
             ?: return isActive
         return Window.getWindows().any { it === activeWindow && it.isShowing }

@@ -123,6 +123,7 @@ class TranslateTextUseCase(
         val active = activeServiceManager.getActive<Translator>(ServiceRole.TRANSLATOR)
         if (active == null) {
             logger.warn("No translator service available")
+            updateState { copy(isLoading = false, isExtraOutputLoading = false, translationFailed = true) }
             onStatusUpdate(StatusCode.NoTranslatorActive, NotificationType.ERROR, true)
             return null
         }
@@ -186,6 +187,7 @@ class TranslateTextUseCase(
                 val result = withTimeoutOrNull(AppConstants.TRANSLATION_TIMEOUT_MS) {
                     translator.translate(request)
                 }
+                ensureActive()
 
                 if (result == null) {
                     logger.error("Translation timed out after ${AppConstants.TRANSLATION_TIMEOUT_MS}ms")
@@ -197,7 +199,7 @@ class TranslateTextUseCase(
 
                 result.fold(
                     success = { response ->
-                        logger.info("Translation successful: '${response.translatedText.take(50)}...'")
+                        logger.info("Translation successful: length=${response.translatedText.length}")
 
                         val detectedLanguage = response.detectedLanguage
                             .takeIf { isAutoDetect }
@@ -289,6 +291,7 @@ class TranslateTextUseCase(
                 clearComparisonsIfCurrent(translationGeneration, updateState)
                 throw e
             } catch (e: Exception) {
+                ensureActive()
                 logger.error("Unexpected error during translation", e)
                 clearComparisonsIfCurrent(translationGeneration, updateState)
                 updateState { copy(isLoading = false, isExtraOutputLoading = false, translationFailed = true) }
@@ -330,6 +333,7 @@ class TranslateTextUseCase(
         val retryResult = withTimeoutOrNull(AppConstants.TRANSLATION_TIMEOUT_MS) {
             translator.translate(retryRequest)
         }
+        currentCoroutineContext().ensureActive()
 
         if (retryResult == null) {
             logger.error("Re-translation timed out")
@@ -341,7 +345,7 @@ class TranslateTextUseCase(
 
         return retryResult.fold(
             success = { retryResponse ->
-                logger.info("Re-translation successful: '${retryResponse.translatedText.take(50)}...'")
+                logger.info("Re-translation successful: length=${retryResponse.translatedText.length}")
                 if (comparisonPolicy == ComparisonPolicy.ENABLED) {
                     startComparisons(
                         text = textToTranslate,

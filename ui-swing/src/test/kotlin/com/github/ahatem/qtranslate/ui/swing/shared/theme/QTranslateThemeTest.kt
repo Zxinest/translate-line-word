@@ -16,6 +16,7 @@ class QTranslateThemeTest {
 
     @Test
     fun `bundled QTranslate themes load with the expected mode`() {
+        assertTheme("themes/mist.theme.json", "雾青 · Mist", false)
         assertTheme("themes/qtranslate-light.theme.json", "QTranslate Light", false)
         assertTheme("themes/qtranslate-dark.theme.json", "QTranslate Dark", true)
     }

@@ -78,3 +78,17 @@ logs/
 # =============================================================================
 # Add local IDE or tool config files that should not be committed
 local.properties
+
+# Local workspace, portable profiles and credentials
+/.local/
+/AGENTS.md
+/HANDOFF.md
+/USER-PREFERENCES.md
+/report_sources/
+/*.docx
+personal-defaults.json
+datastore/
+plugins_data/
+*.preferences_pb
+.env
+.env.*

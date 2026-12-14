@@ -1,6 +1,7 @@
 package com.github.ahatem.qtranslate.core.settings.data
 
 import com.github.ahatem.qtranslate.api.core.Logger
+import com.github.ahatem.qtranslate.api.plugin.ServiceRole
 
 /**
  * Upgrades persisted [Configuration] objects from older schema versions to the current one.
@@ -24,7 +25,9 @@ object ConfigMigrator {
      * would skip every migration it needs. A configuration this build creates from scratch is
      * stamped with this value instead.
      */
-    internal const val CURRENT_VERSION = 7
+    internal const val CURRENT_VERSION = 8
+    private const val LEGACY_HY = "ai-plugin:default:hy-mt-translator"
+    private const val AI_TRANSLATE = "ai-plugin:default:ai-translator"
 
     /** The old defaults, frozen: this is what "the user never changed it" looked like. */
     private const val LEGACY_POPUP_IDLE_SECONDS = 3
@@ -168,6 +171,21 @@ object ConfigMigrator {
                     legacySelectionIconEnabled = null
                 )
             }
+            7 -> config.copy(
+                configVersion = 8,
+                servicePresets = config.servicePresets.map { preset ->
+                    val selected = if (preset.selectedServices[ServiceRole.TRANSLATOR] == LEGACY_HY) {
+                        preset.selectedServices + (ServiceRole.TRANSLATOR to AI_TRANSLATE)
+                    } else preset.selectedServices
+                    preset.copy(
+                        selectedServices = selected,
+                        comparisonTranslatorIds = preset.comparisonTranslatorIds
+                            .map { if (it == LEGACY_HY) AI_TRANSLATE else it }
+                            .distinct()
+                    )
+                },
+                disabledServices = config.disabledServices - LEGACY_HY
+            )
             else -> {
                 logger.warn("ConfigMigrator: unknown configVersion ${config.configVersion} — returning unchanged")
                 config

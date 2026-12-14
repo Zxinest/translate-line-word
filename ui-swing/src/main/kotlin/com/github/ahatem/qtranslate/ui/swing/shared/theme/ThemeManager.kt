@@ -29,6 +29,7 @@ class ThemeManager(
     // @formatter:off
     private val builtInThemes: List<Theme> = listOf(
         // ── Custom bundled themes ─────────────────────────────────────────────
+        createCustomTheme("mist",                "雾青 · Mist",           false, "themes/mist.theme.json"),
         createCustomTheme("qtranslate_light",    "QTranslate Light",     false, "themes/qtranslate-light.theme.json"),
         createCustomTheme("qtranslate_dark",     "QTranslate Dark",      true,  "themes/qtranslate-dark.theme.json"),
         createCustomTheme("resharper_dark",      "ReSharper Dark",       true,  "themes/ReSharperDark.theme.json"),

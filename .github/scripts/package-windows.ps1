@@ -1,8 +1,18 @@
+<#
+.SYNOPSIS
+    Builds a Windows x64 QTranslate app image and ZIP from the assemblePortable archive.
+.DESCRIPTION
+    Run from the repository root in PowerShell with a full x64 JDK (jlink and jpackage on PATH).
+    Writes only a new OutputDirectory; no elevation, credentials, model calls or network needed.
+    Use -PortableOnly to omit the MSI and its WiX requirement. Without it, also builds an MSI.
+    Verify the ZIP and EXE using verify-windows-package.ps1 with the same Version and directory.
+#>
 param(
     [Parameter(Mandatory = $true)][string] $Version,
     [Parameter(Mandatory = $true)][string] $PortableArchive,
     [Parameter(Mandatory = $true)][string] $OutputDirectory,
-    [string] $PackageVersion = (($Version -split '[-+]')[0])
+    [string] $PackageVersion = (($Version -split '[-+]')[0]),
+    [switch] $PortableOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -54,6 +64,13 @@ $imageParent = Join-Path $output 'app-image'
 if ($LASTEXITCODE -ne 0) { throw "jpackage failed with exit code $LASTEXITCODE" }
 
 $image = Join-Path $imageParent 'QTranslate'
+$framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
+$selectionReader = Join-Path $image 'OfficeSelection.exe'
+$compilerArguments = @('/nologo', '/target:winexe', '/platform:x64', "/out:$selectionReader",
+    "/reference:$framework\WPF\UIAutomationClient.dll", "/reference:$framework\WPF\UIAutomationTypes.dll",
+    "/reference:$framework\WPF\WindowsBase.dll", (Join-Path $PSScriptRoot 'windows-selection-reader.cs').Replace('/', '\'))
+& (Join-Path $framework 'csc.exe') @compilerArguments
+if ($LASTEXITCODE -ne 0) { throw "Office selection reader build failed ($LASTEXITCODE)" }
 foreach ($name in @('plugins', 'languages', 'themes', 'icons', 'LICENSES', 'THIRD_PARTY_LICENSES')) {
     Copy-Item -LiteralPath (Join-Path $distribution $name) -Destination (Join-Path $image $name) -Recurse
 }
@@ -71,6 +88,19 @@ if (Test-Path -LiteralPath (Join-Path $image $markerName)) {
     throw "The Windows app image must not contain $markerName; it is the installer payload"
 }
 Write-Host "Canonical app image carries no $markerName (installed semantics)"
+
+$portableRoot = Join-Path $output 'portable-staging'
+New-Item -ItemType Directory -Path $portableRoot | Out-Null
+# Named QTranslate so the archive extracts into the same folder name as every other release asset.
+$portableImage = Join-Path $portableRoot 'QTranslate'
+Copy-Item -LiteralPath $image -Destination $portableImage -Recurse
+New-Item -ItemType File -Path (Join-Path $portableImage $markerName) | Out-Null
+
+$zip = Join-Path $output "QTranslate-$Version-windows-x64.zip"
+Compress-Archive -LiteralPath $portableImage -DestinationPath $zip
+Write-Host "Windows app image: $image (installed semantics, marker-free)"
+Write-Host "Windows archive: $zip (portable copy, $markerName present)"
+if ($PortableOnly) { return }
 
 # The MSI is built from the marker-free canonical image above, never from the portable staging
 # copy below: an installed QTranslate must keep user data in the OS per-user location, which the
@@ -97,15 +127,3 @@ if ($builtMsi.Count -ne 1) { throw "Expected exactly one MSI in $msiStaging, fou
 $msi = Join-Path $output "QTranslate-$Version-windows-x64.msi"
 Move-Item -LiteralPath $builtMsi[0].FullName -Destination $msi
 Write-Host "Windows installer: $msi (MSI ProductVersion $PackageVersion, per-user)"
-
-$portableRoot = Join-Path $output 'portable-staging'
-New-Item -ItemType Directory -Path $portableRoot | Out-Null
-# Named QTranslate so the archive extracts into the same folder name as every other release asset.
-$portableImage = Join-Path $portableRoot 'QTranslate'
-Copy-Item -LiteralPath $image -Destination $portableImage -Recurse
-New-Item -ItemType File -Path (Join-Path $portableImage $markerName) | Out-Null
-
-$zip = Join-Path $output "QTranslate-$Version-windows-x64.zip"
-Compress-Archive -LiteralPath $portableImage -DestinationPath $zip
-Write-Host "Windows app image: $image (installed semantics, marker-free)"
-Write-Host "Windows archive: $zip (portable copy, $markerName present)"

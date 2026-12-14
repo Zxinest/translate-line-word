@@ -51,6 +51,8 @@ class SelectionCaptureTest {
     @Test
     fun `original plain text is restored after capture`() = runTest {
         val clipboard = RecordingClipboard("original")
+        var reads = 0
+        clipboard.onReadText = { reads++ }
         val monitor = FakeChangeMonitor()
         val capture = SelectionCapture(clipboard, monitor, copyThatSelects(clipboard, monitor, "selected"), RecordingLogger())
 
@@ -58,6 +60,7 @@ class SelectionCaptureTest {
         capture.capture { captured = it }
 
         assertEquals(CaptureResult.Success("selected"), captured)
+        assertEquals(1, reads)
         assertEquals(1, clipboard.restoreCount)
         assertEquals("original", clipboard.text)
     }

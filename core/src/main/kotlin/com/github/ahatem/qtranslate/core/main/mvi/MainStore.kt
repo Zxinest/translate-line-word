@@ -8,6 +8,7 @@ import com.github.ahatem.qtranslate.core.document.DocumentTranslationException
 import com.github.ahatem.qtranslate.core.document.DocumentTranslationRequest
 import com.github.ahatem.qtranslate.core.document.DocumentTranslationUseCase
 import com.github.ahatem.qtranslate.core.history.HistoryRepository
+import com.github.ahatem.qtranslate.core.history.HistorySnapshot
 import com.github.ahatem.qtranslate.core.localization.getDisplayName
 import com.github.ahatem.qtranslate.core.main.domain.language.LanguageSelectionCompat
 import com.github.ahatem.qtranslate.core.main.domain.usecase.*
@@ -28,7 +29,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
-import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 private data class ComparisonConfigKey(
     val activePresetId: String?,
@@ -106,7 +107,13 @@ class MainStore(
 
     private var documentTranslationJob: Job? = null
     private var documentTranslationGeneration = 0L
-    private val quickTranslateGenerations = AtomicLong()
+    // Capture ownership at dispatch, before background coroutines can run out of order.
+    private data class Request(val id: Long, val quick: Boolean)
+    private val latest = AtomicReference(Request(0, false))
+    // Only edits can schedule instant translation. Restoring a snapshot, showing a
+    // selection or publishing a result must never generate another provider request.
+    private class Edit(val text: String, val request: Request)
+    private val pendingEdit = MutableStateFlow<Edit?>(null)
 
     private val _state = MutableStateFlow(
         MainState(
@@ -179,40 +186,50 @@ class MainStore(
 
     @OptIn(FlowPreview::class)
     private fun observeInstantTranslation() {
-        // Immediately clear output when the user erases all input — no debounce.
         scope.launch {
-            state.map { it.inputText }
-                .distinctUntilChanged()
-                .collect { text ->
-                    if (settingsState.value.isInstantTranslationEnabled && text.isBlank()) {
-                        translateTextUseCase.cancel()
-                        _state.update {
-                            it.copy(
-                                translatedText = "",
-                                translationFailed = false,
-                                comparisonResults = emptyList(),
-                                extraOutputText = "",
-                                detectedSourceLanguage = null,
-                                isLoading = false
-                            )
-                        }
-                    }
+            pendingEdit.debounce(AppConstants.INSTANT_TRANSLATION_DEBOUNCE_MS).collect { edit ->
+                if (edit == null || !pendingEdit.compareAndSet(edit, null)) return@collect
+                val current = _state.value
+                if (settingsState.value.isInstantTranslationEnabled && !current.isQuickTranslateDialogVisible &&
+                    current.inputText == edit.text
+                ) {
+                    translateText(TranslationOrigin.INSTANT, request = edit.request)
                 }
+            }
         }
+    }
 
-        // Debounced translation — only fires when there is enough text to translate.
-        scope.launch {
-            state.map { it.inputText }
-                .debounce(AppConstants.INSTANT_TRANSLATION_DEBOUNCE_MS)
-                .distinctUntilChanged()
-                .collect { text ->
-                    if (settingsState.value.isInstantTranslationEnabled
-                        && text.length >= AppConstants.INSTANT_TRANSLATE_MIN_CHARS
-                    ) {
-                        translateText(TranslationOrigin.INSTANT, comparisonPolicy = ComparisonPolicy.DISABLED)
-                    }
-                }
+    private fun onEdited(text: String) {
+        if (!settingsState.value.isInstantTranslationEnabled) {
+            pendingEdit.value = null
+            clearComparisonState()
+            return
         }
+        val request = supersedeTranslation()
+        if (text.isBlank()) {
+            _state.update {
+                it.copy(translatedText = "", extraOutputText = "", translationFailed = false, detectedSourceLanguage = null)
+            }
+        } else if (text.length >= AppConstants.INSTANT_TRANSLATE_MIN_CHARS && !_state.value.isQuickTranslateDialogVisible) {
+            pendingEdit.value = Edit(text, request)
+        }
+    }
+
+    private fun supersedeTranslation(quick: Boolean = false): Request {
+        pendingEdit.value = null
+        val request = latest.updateAndGet { Request(it.id + 1, quick) }
+        translateTextUseCase.cancel()
+        _state.update {
+            // A pending popup opens when loading ends. Keep it pending across two
+            // consecutive Quick requests so it cannot flash an empty result.
+            it.copy(
+                comparisonResults = emptyList(),
+                isReplacingSelection = false,
+                isLoading = quick && it.isLoading,
+                isExtraOutputLoading = false
+            )
+        }
+        return request
     }
 
     /** Mirrors [HandleTextToSpeechUseCase.isPlaying] into [MainState.isTtsPlaying]
@@ -326,18 +343,9 @@ class MainStore(
                 val cleaned = if (settingsState.value.isRemoveLineBreaksEnabled)
                     intent.text.replace("\n", " ").replace("\r", "").replace("  ", " ").trim()
                 else intent.text
-                clearComparisonState()
+                if (_state.value.inputText == cleaned) return
                 _state.update { it.copy(inputText = cleaned, detectedSourceLanguage = null, spellCheckCorrections = emptyList()) }
-                // With instant translate enabled, cancel any in-flight translation immediately
-                // so the loading indicator clears and the debounce can queue the next request.
-                // Without this, the collect coroutine in observeInstantTranslation stays
-                // suspended at join() until the current translation finishes — the user's new
-                // text effectively waits in line behind the old result.
-                // Capture state once to avoid reading _state.value twice (TOCTOU race).
-                if (settingsState.value.isInstantTranslationEnabled && _state.value.isLoading) {
-                    translateTextUseCase.cancel()
-                    _state.update { s -> s.copy(isLoading = false) }
-                }
+                onEdited(cleaned)
             }
 
             is MainIntent.SelectSourceLanguage ->
@@ -354,20 +362,26 @@ class MainStore(
 
             is MainIntent.ApplyCorrection ->
                 run {
-                    clearComparisonState()
-                    _state.update { current ->
+                    val before = _state.getAndUpdate { current ->
                         val replacement = if (intent.correction in current.spellCheckCorrections)
                             replaceCorrectionAtRange(current.inputText, intent.correction, intent.suggestion)
                         else null
                         replacement?.let { current.copy(inputText = it, spellCheckCorrections = emptyList()) } ?: current
                     }
+                    val after = _state.value.inputText
+                    if (after != before.inputText) onEdited(after)
                 }
 
             // Closing clears the pin. A pin says "keep this one around", not "and every one
             // after it" — leaving it set meant the next popup opened wearing the pinned border
             // and then auto-hid anyway, which is the worst of both.
             MainIntent.HideQuickTranslate -> {
-                quickTranslateGenerations.incrementAndGet()
+                val previous = latest.getAndUpdate { if (it.quick) Request(it.id + 1, false) else it }
+                if (!previous.quick) {
+                    // A main-window request may already have taken over the shared output.
+                    _state.update { it.copy(isQuickTranslateDialogVisible = false, isQuickTranslateDialogPinned = false) }
+                    return
+                }
                 // Quick shares its result with the main window, so closing the popup keeps a
                 // finished translation and its comparisons. Work still running is cancelled, with
                 // ownership invalidated so a late result cannot land afterwards. Comparison rows
@@ -385,9 +399,10 @@ class MainStore(
                 _state.update { it.copy(isQuickTranslateDialogPinned = !it.isQuickTranslateDialogPinned) }
 
             MainIntent.RetranslateQuickTranslate -> {
-                translateTextUseCase.cancel()
-                clearComparisonState()
-                scope.launch { translateText(TranslationOrigin.QUICK, comparisonPolicy = quickComparisonPolicy()) }
+                val request = supersedeTranslation(quick = true)
+                scope.launch {
+                    translateText(TranslationOrigin.QUICK, comparisonPolicy = quickComparisonPolicy(), request = request)
+                }
             }
 
             MainIntent.UndoTranslation -> handleUndo()
@@ -407,9 +422,10 @@ class MainStore(
             }
 
             is MainIntent.Translate -> {
-                translateTextUseCase.cancel()
-                clearComparisonState()
-                scope.launch { translateText(TranslationOrigin.MAIN, intent.text, comparisonPolicy = mainComparisonPolicy()) }
+                val request = supersedeTranslation()
+                scope.launch {
+                    translateText(TranslationOrigin.MAIN, intent.text, comparisonPolicy = mainComparisonPolicy(), request = request)
+                }
             }
 
             is MainIntent.RefreshExtraOutput -> scope.launch {
@@ -417,11 +433,7 @@ class MainStore(
             }
 
             MainIntent.CancelTranslation -> {
-                translateTextUseCase.cancel()
-                clearComparisonState()
-                // Both flags, because cancelling can land while the extra panel is still waiting
-                // on its own request and only the main one was ever cleared here.
-                _state.update { it.copy(isLoading = false, isExtraOutputLoading = false) }
+                supersedeTranslation()
                 scope.launch {
                     updateStatusBar(StatusCode.TranslationCancelled, NotificationType.INFO, true)
                 }
@@ -434,8 +446,9 @@ class MainStore(
             MainIntent.StopTTS -> handleTextToSpeechUseCase.stop()
 
             is MainIntent.ReplaceWithTranslation -> {
-                clearComparisonState()
-                scope.launch { handleReplaceWithTranslation(intent.selectedText) }
+                if (intent.selectedText.isBlank()) return
+                val request = supersedeTranslation()
+                scope.launch { handleReplaceWithTranslation(intent.selectedText, request) }
             }
 
             is MainIntent.ListenToText -> scope.launch {
@@ -452,12 +465,9 @@ class MainStore(
             }
 
             is MainIntent.ShowQuickTranslate -> {
-                val generation = quickTranslateGenerations.incrementAndGet()
-                // Invalidate a previous auto-read before its handler coroutine gets a chance to
-                // finish TTS setup. The handler also checks the request token after translation.
-                translateTextUseCase.cancel()
-                clearComparisonState()
-                scope.launch { handleShowQuickTranslate(intent, generation) }
+                if (intent.selectedText.isBlank()) return
+                val request = supersedeTranslation(quick = true)
+                scope.launch { handleShowQuickTranslate(intent, request) }
             }
 
             is MainIntent.LookupWord -> scope.launch { handleLookupWord(intent) }
@@ -629,40 +639,33 @@ class MainStore(
 
     private suspend fun handleShowQuickTranslate(
         intent: MainIntent.ShowQuickTranslate,
-        generation: Long
+        request: Request
     ) {
-        if (intent.selectedText.isBlank()) return
+        if (request != latest.get()) return
+        val generation = request.id
+        val target = quickTranslationTarget(
+            intent.selectedText,
+            LanguageCode(settingsState.value.preferredTargetLanguage),
+            _state.value.sourceLanguage
+        )
 
-        if (_state.value.isQuickTranslateDialogVisible) {
-            // Already open, pinned or not: replace the text and count the trigger, so the popup
-            // refreshes in place and restarts its countdown. Hiding and re-showing it would
-            // flicker, move it, and throw away a pin the user had set.
-            _state.update {
-                it.copy(
-                    inputText = intent.selectedText,
-                    quickTranslateTriggerCount = it.quickTranslateTriggerCount + 1
-                )
-            }
-        } else {
-            // Open a fresh popup — never pinned, whatever the last one was left as.
-            //
-            // isLoading and the cleared text are set here rather than left to the use case that
-            // follows. The popup withholds itself until there is something to show, and it decides
-            // that from this state; without it the popup saw "not loading, no text" for the moment
-            // between being asked for and the request starting, took that for a finished result,
-            // and opened empty — which is the loading state the user was seeing inside the popup
-            // instead of the marker that should have covered the wait.
-            _state.update {
-                it.copy(
-                    inputText = intent.selectedText,
-                    translatedText = "",
-                    translationFailed = false,
-                    isLoading = true,
-                    isQuickTranslateDialogPinned = false,
-                    isQuickTranslateDialogVisible = true,
-                    quickTranslateTriggerCount = it.quickTranslateTriggerCount + 1
-                )
-            }
+        // Replace the old result atomically, preserving a pin only on an open popup.
+        _state.update {
+            if (request != latest.get()) return
+            it.copy(
+                inputText = intent.selectedText,
+                targetLanguage = target,
+                detectedSourceLanguage = null,
+                translatedText = "",
+                extraOutputText = "",
+                spellCheckCorrections = emptyList(),
+                translationFailed = false,
+                isLoading = true,
+                isExtraOutputLoading = false,
+                isQuickTranslateDialogPinned = it.isQuickTranslateDialogVisible && it.isQuickTranslateDialogPinned,
+                isQuickTranslateDialogVisible = true,
+                quickTranslateTriggerCount = it.quickTranslateTriggerCount + 1
+            )
         }
 
         val readSource = settingsState.value.selectionReadSource
@@ -672,7 +675,7 @@ class MainStore(
                 if (!SelectionTranslationReadGuard.shouldReadSource(
                         readRequested = true,
                         selectionGeneration = generation,
-                        currentSelectionGeneration = quickTranslateGenerations.get(),
+                        currentSelectionGeneration = latest.get().id,
                         selectedText = intent.selectedText
                     )
                 ) return@launch
@@ -685,7 +688,7 @@ class MainStore(
                         SelectionTranslationReadGuard.shouldReadSource(
                             readRequested = true,
                             selectionGeneration = generation,
-                            currentSelectionGeneration = quickTranslateGenerations.get(),
+                            currentSelectionGeneration = latest.get().id,
                             selectedText = intent.selectedText
                         )
                     }
@@ -693,13 +696,12 @@ class MainStore(
             }
         }
 
-        // Let TranslateTextUseCase own isLoading — it sets it at the start of the job.
-        val completion = translateText(TranslationOrigin.QUICK, comparisonPolicy = quickComparisonPolicy())
+        val completion = translateText(TranslationOrigin.QUICK, comparisonPolicy = quickComparisonPolicy(), request = request)
         if (readSource != SelectionReadSource.TRANSLATION ||
             !SelectionTranslationReadGuard.shouldRead(
                 readRequested = intent.readSelectionAloud,
                 selectionGeneration = generation,
-                currentSelectionGeneration = quickTranslateGenerations.get(),
+                currentSelectionGeneration = latest.get().id,
                 completion = completion,
                 translationStillCurrent = completion?.let { translateTextUseCase.isCurrent(it.requestId) } == true
             )) return
@@ -718,7 +720,7 @@ class MainStore(
             textOverride = speechPlan.textOverride,
             languageOverride = speechPlan.languageOverride,
             requestStillCurrent = {
-                generation == quickTranslateGenerations.get() &&
+                request == latest.get() &&
                     completion?.let { translateTextUseCase.isCurrent(it.requestId) } == true
             }
         )
@@ -736,16 +738,19 @@ class MainStore(
         textOverride: String? = null,
         extraOutputRequest: ExtraOutputRequest? = null,
         comparisonPolicy: ComparisonPolicy = ComparisonPolicy.DISABLED,
+        request: Request = latest.get(),
     ): TranslationCompletion? {
+        if (request != latest.get()) return null
         val completion = translateTextUseCase(
             getState    = { _state.value },
-            updateState = { transform -> _state.update(transform) },
+            updateState = { transform -> _state.update { if (latest.get() == request) it.transform() else it } },
             onStatusUpdate = ::updateStatusBar,
             textOverride = textOverride,
             extraOutputRequest = extraOutputRequest,
             comparisonPolicy = comparisonPolicy,
         )
 
+        if (request != latest.get()) return null
         val textToCopy = AutoCopyGuard.textToCopy(
             setting = settingsState.value.autoCopyTranslation,
             origin = origin,
@@ -856,88 +861,36 @@ class MainStore(
     private fun handleUndo() {
         val current = _state.value
         if (!current.canUndo) return
-
-        clearComparisonState()
-
-        val newIndex = current.historyIndex - 1
-        val snapshot = current.history[newIndex]
-
-        _state.update {
-            it.copy(
-                inputText              = snapshot.inputText,
-                translatedText         = snapshot.translatedText,
-                translationFailed      = false,
-                sourceLanguage         = LanguageCode(snapshot.sourceLanguage),
-                targetLanguage         = LanguageCode(snapshot.targetLanguage),
-                historyIndex           = newIndex,
-                isLoading              = false,
-                extraOutputText        = snapshot.extraOutputText,
-                detectedSourceLanguage = snapshot.detectedSourceLanguage?.let { tag -> LanguageCode(tag) },
-                spellCheckCorrections  = emptyList()
-            )
-        }
+        val index = current.historyIndex - 1
+        restoreSnapshot(current.history[index], index)
     }
 
-    /**
-     * Moves forward in history. If [historyIndex] is already at the end of [MainState.history],
-     * moving "forward" clears the screen — the implicit state beyond the last snapshot is blank.
-     * This allows the user to return to an empty input after browsing history.
-     */
     private fun handleRedo() {
         val current = _state.value
         if (!current.canRedo) return
-
-        clearComparisonState()
-
-        val newIndex = current.historyIndex + 1
-
-        if (newIndex == current.history.size) {
-            // Past the last snapshot — restore blank state.
-            _state.update {
-                it.copy(
-                    inputText              = "",
-                    translatedText         = "",
-                    translationFailed      = false,
-                    extraOutputText        = "",
-                    detectedSourceLanguage = null,
-                    spellCheckCorrections  = emptyList(),
-                    historyIndex           = newIndex
-                )
-            }
-        } else {
-            val snapshot = current.history[newIndex]
-            _state.update {
-                it.copy(
-                    inputText              = snapshot.inputText,
-                    translatedText         = snapshot.translatedText,
-                    translationFailed      = false,
-                    sourceLanguage         = LanguageCode(snapshot.sourceLanguage),
-                    targetLanguage         = LanguageCode(snapshot.targetLanguage),
-                    historyIndex           = newIndex,
-                    isLoading              = false,
-                    extraOutputText        = snapshot.extraOutputText,
-                    detectedSourceLanguage = snapshot.detectedSourceLanguage?.let { tag -> LanguageCode(tag) },
-                    spellCheckCorrections  = emptyList()
-                )
-            }
-        }
+        val index = current.historyIndex + 1
+        // One position past the final entry represents the blank editor.
+        restoreSnapshot(current.history.getOrNull(index), index)
     }
 
     private fun handleRestoreHistoryEntry(intent: MainIntent.RestoreHistoryEntry) {
-        val snapshot = intent.snapshot
-        val idx = _state.value.history.indexOf(snapshot)
-        clearComparisonState()
+        val current = _state.value
+        val idx = current.history.indexOf(intent.snapshot)
+        restoreSnapshot(intent.snapshot, if (idx >= 0) idx + 1 else current.historyIndex)
+    }
+
+    private fun restoreSnapshot(snapshot: HistorySnapshot?, index: Int) {
+        supersedeTranslation()
         _state.update {
             it.copy(
-                inputText              = snapshot.inputText,
-                translatedText         = snapshot.translatedText,
+                inputText              = snapshot?.inputText.orEmpty(),
+                translatedText         = snapshot?.translatedText.orEmpty(),
                 translationFailed      = false,
-                sourceLanguage         = LanguageCode(snapshot.sourceLanguage),
-                targetLanguage         = LanguageCode(snapshot.targetLanguage),
-                historyIndex           = if (idx >= 0) idx + 1 else it.historyIndex,
-                isLoading              = false,
-                extraOutputText        = snapshot.extraOutputText,
-                detectedSourceLanguage = snapshot.detectedSourceLanguage?.let { tag -> LanguageCode(tag) },
+                sourceLanguage         = snapshot?.let { entry -> LanguageCode(entry.sourceLanguage) } ?: it.sourceLanguage,
+                targetLanguage         = snapshot?.let { entry -> LanguageCode(entry.targetLanguage) } ?: it.targetLanguage,
+                historyIndex           = index,
+                extraOutputText        = snapshot?.extraOutputText.orEmpty(),
+                detectedSourceLanguage = snapshot?.detectedSourceLanguage?.let { tag -> LanguageCode(tag) },
                 spellCheckCorrections  = emptyList()
             )
         }
@@ -948,24 +901,25 @@ class MainStore(
         _state.update { it.copy(history = emptyList(), historyIndex = 0) }
     }
 
-    private suspend fun handleReplaceWithTranslation(selectedText: String) {
-        if (selectedText.isBlank()) return
-        // isReplacingSelection=true tells the LoadingIndicator observer to show
-        // even when the main window is visible. focusableWindowState=false on
-        // LoadingIndicator means it never steals focus from the source app.
-        clearComparisonState()
-        _state.update { it.copy(inputText = selectedText, isReplacingSelection = true) }
-        translateTextUseCase(
-            getState       = { _state.value },
-            updateState    = { transform -> _state.update(transform) },
-            onStatusUpdate = ::updateStatusBar,
-            textOverride   = selectedText,
-            comparisonPolicy = ComparisonPolicy.DISABLED
-        )
-        val result = _state.value.translatedText
-        _state.update { it.copy(isReplacingSelection = false) }
-        if (result.isNotBlank()) {
-            _eventChannel.send(MainEvent.PasteTranslation(result))
+    private suspend fun handleReplaceWithTranslation(selectedText: String, request: Request) {
+        _state.update {
+            if (request != latest.get()) return
+            it.copy(inputText = selectedText, isReplacingSelection = true)
+        }
+        try {
+            val result = translateTextUseCase(
+                getState = { _state.value },
+                updateState = { transform -> _state.update { if (latest.get() == request) it.transform() else it } },
+                onStatusUpdate = ::updateStatusBar,
+                textOverride = selectedText,
+                comparisonPolicy = ComparisonPolicy.DISABLED
+            ) ?: return
+            // The shared output can belong to a different request by the time join returns.
+            if (request == latest.get() && translateTextUseCase.isCurrent(result.requestId) &&
+                result.translatedText.isNotBlank()
+            ) _eventChannel.send(MainEvent.PasteTranslation(result.translatedText))
+        } finally {
+            _state.update { if (request == latest.get()) it.copy(isReplacingSelection = false) else it }
         }
     }
 
@@ -988,7 +942,7 @@ class MainStore(
         // First: a normal translation or comparison request still in flight uses plugin
         // services, and application shutdown disables plugins and closes their resources
         // right after this returns.
-        translateTextUseCase.cancel()
+        supersedeTranslation()
         cancelDocumentTranslation()
         if (settingsState.value.clearHistoryOnExit) {
             historyRepository.clearHistory()

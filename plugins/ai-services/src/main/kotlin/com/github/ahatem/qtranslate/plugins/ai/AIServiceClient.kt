@@ -21,10 +21,7 @@ import kotlinx.serialization.json.putJsonObject
 import java.util.Base64
 
 /**
- * Shared HTTP wrapper for the OpenAI-compatible chat completions API.
- *
- * A single code path handles every supported endpoint:
- * OpenRouter · OpenAI · Mistral · Gemini OpenAI-compat · Ollama · Azure OpenAI · etc.
+ * Shared HTTP wrapper for AI text protocols and OpenAI-compatible vision.
  *
  * The [baseUrl] is read from [AISettings] on every call so endpoint changes in
  * Settings → Plugins take effect without restarting the app.
@@ -72,7 +69,18 @@ class AIServiceClient(
 
         current.missingKeyError()?.let { return Err(it) }
 
-        val baseUrl = current.baseUrl.trimEnd('/')
+        val baseUrl = current.baseUrl.trim().trimEnd('/')
+        val extraHeaders = if (current.customHeaders.isBlank()) emptyMap() else {
+            runCatching { headersJson.decodeFromString<Map<String, String>>(current.customHeaders) }
+                .getOrElse {
+                    pluginContext.logger.warn("AI Plugin: Could not parse Custom Headers JSON; ignoring custom headers.")
+                    emptyMap()
+                }
+        }
+        if (current.apiFormat != AISettings.CHAT_FORMAT && current.apiFormat != AISettings.LEGACY_CHAT_FORMAT) {
+            return NativeTextFormats.complete(current, httpClient, extraHeaders, system, userContent)
+        }
+        val useMaxTokens = current.isDeepSeekEndpoint || current.apiFormat == AISettings.LEGACY_CHAT_FORMAT
         val endpoint = "$baseUrl/chat/completions"
 
         pluginContext.logger.debug("AIServiceClient → $endpoint [model=${current.model}]")
@@ -84,24 +92,15 @@ class AIServiceClient(
                 ChatMessage(role = "user",   content = userContent)
             ),
             temperature         = current.temperature,
-            maxCompletionTokens = current.maxTokens
+            maxCompletionTokens = current.maxTokens.takeUnless { useMaxTokens },
+            maxTokens           = current.maxTokens.takeIf { useMaxTokens },
+            thinking            = ThinkingMode("disabled").takeIf { current.isDeepSeekEndpoint }
         )
 
         val headers = buildMap<String, String> {
             put("Authorization", "Bearer ${current.apiKey}")
             put("Content-Type",  "application/json")
-            // Merge user-supplied custom headers (e.g. OpenRouter attribution headers)
-            if (current.customHeaders.isNotBlank()) {
-                runCatching {
-                    headersJson.decodeFromString<Map<String, String>>(current.customHeaders)
-                }.onSuccess { extra ->
-                    putAll(extra)
-                }.onFailure { e ->
-                    pluginContext.logger.warn(
-                        "AI Plugin: Could not parse Custom Headers JSON — skipping. Error: ${e.message}"
-                    )
-                }
-            }
+            putAll(extraHeaders)
         }
 
         return httpClient.sendJson(

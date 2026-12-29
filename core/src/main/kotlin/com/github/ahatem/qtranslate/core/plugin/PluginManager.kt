@@ -430,10 +430,12 @@ class PluginManager(
     // Shutdown
     // -------------------------------------------------------------------------
 
-    suspend fun shutdown() {
+    suspend fun shutdown(saveRegistry: Boolean = true) {
         logger.info("Shutting down all plugins...")
 
-        saveRegistryOnShutdown()
+        // A pause during discovery must not replace the registry with a partial list.
+        if (saveRegistry) runCatching { saveRegistryOnShutdown() }
+            .onFailure { logger.error("Failed to save plugin registry", it) }
 
         registry.mutex.withLock { registry.getAll().toList() }.forEach { container ->
             lifecycleHandler.shutdown(container)

@@ -11,13 +11,28 @@ import java.awt.Dimension
 import java.awt.event.ActionListener
 import java.awt.event.KeyAdapter
 import java.awt.event.KeyEvent
+import java.util.Locale
 import javax.swing.*
 import javax.swing.event.PopupMenuEvent
 import javax.swing.event.PopupMenuListener
 import javax.swing.plaf.basic.BasicComboPopup
 
+internal fun compactLanguageName(language: LanguageCode, ui: LanguageCode): String {
+    val chinese = ui.tag.startsWith("zh")
+    val traditional = ui.tag in setOf("zh-TW", "zh-Hant", "zh-HK")
+    return when (language) {
+        LanguageCode.AUTO -> if (!chinese) "AUTO" else if (traditional) "自動" else "自动"
+        LanguageCode.CHINESE_SIMPLIFIED -> if (!chinese) "ZH-CN" else if (traditional) "簡中" else "简中"
+        LanguageCode.CHINESE_TRADITIONAL -> if (!chinese) "ZH-TW" else "繁中"
+        else -> {
+            val name = language.getDisplayName(Locale.forLanguageTag(ui.tag))
+            if (chinese && name.length <= 3) name else language.tag.uppercase(Locale.ROOT)
+        }
+    }
+}
+
 /**
- * @param compact shows only the language code on the closed control, with full names still in the
+ * @param compact shows a short label on the closed control, with full names still in the
  *   list. For places with no room for "Chinese (Simplified)" on screen at all — the quick
  *   translate popup, which can be narrower than one such name. The same shape as the translator
  *   picker beside it, which shows an icon closed and full names open.
@@ -88,7 +103,7 @@ class LanguageComboBox(
         val autoDetectLabel = localizer.getString("common.auto_detect")
         val metrics = getFontMetrics(font)
         val widest = (0 until model.size).maxOfOrNull { index ->
-            metrics.stringWidth(model.getElementAt(index).getDisplayName(autoDetectLabel = autoDetectLabel))
+            metrics.stringWidth(model.getElementAt(index).getDisplayName(Locale.forLanguageTag(localizer.activeLanguage.tag), autoDetectLabel))
         } ?: return
 
         val padding = UIScale.scale(POPUP_PADDING)
@@ -107,6 +122,7 @@ class LanguageComboBox(
         for (i in 0 until model.size) {
             val item = model.getElementAt(i)
             val displayString = item?.getDisplayName(
+                uiLocale = Locale.forLanguageTag(localizer.activeLanguage.tag),
                 autoDetectLabel = localizer.getString("common.auto_detect")
             ) ?: item.toString()
 
@@ -160,6 +176,7 @@ class LanguageComboBox(
             super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus)
             if (value is LanguageCode) {
                 val autoDetectLabel = localizer.getString("common.auto_detect")
+                val locale = Locale.forLanguageTag(localizer.activeLanguage.tag)
                 val autoDetectedLanguage = comboBox.getClientProperty("autoDetectedLanguage") as? LanguageCode
 
                 // index == -1 is the closed control; anything else is a row in the open list.
@@ -167,9 +184,9 @@ class LanguageComboBox(
 
                 val fullName: String =
                     if (isClosedControl && autoDetectedLanguage != null && value == LanguageCode.AUTO) {
-                        "${autoDetectedLanguage.getDisplayName()} ($autoDetectLabel)"
+                        "${autoDetectedLanguage.getDisplayName(locale)} ($autoDetectLabel)"
                     } else {
-                        value.getDisplayName(autoDetectLabel = autoDetectLabel)
+                        value.getDisplayName(locale, autoDetectLabel)
                     }
 
                 if (compact && isClosedControl) {
@@ -177,7 +194,7 @@ class LanguageComboBox(
                     // detected language rather than the word "auto", which is the more useful of
                     // the two in four characters.
                     val effective = if (value == LanguageCode.AUTO) autoDetectedLanguage ?: value else value
-                    text = effective.tag.uppercase()
+                    text = compactLanguageName(effective, localizer.activeLanguage)
                     // The name the code stands for, since the code alone is not always obvious.
                     toolTipText = fullName
                     componentOrientation = ComponentOrientation.LEFT_TO_RIGHT

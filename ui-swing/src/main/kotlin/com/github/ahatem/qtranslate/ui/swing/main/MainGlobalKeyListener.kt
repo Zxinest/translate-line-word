@@ -675,7 +675,7 @@ class MainGlobalKeyListener(
      * Invokes the configured [CopyInjector] exactly once; must never retry on `false` itself,
      * since the injector already owns its complete attempt including any fallback.
      */
-    private fun simulateCopy(): Boolean = copyInjector.injectCopy()
+    private fun simulateCopy(): Boolean = initialized.get() && copyInjector.injectCopy()
 
     private companion object {
         /** Actions that capture selected text when fired from a global hotkey. */

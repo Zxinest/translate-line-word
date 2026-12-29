@@ -28,6 +28,8 @@ import io.ktor.http.*
 import io.ktor.serialization.kotlinx.json.*
 import io.ktor.util.reflect.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import java.io.Closeable
@@ -197,6 +199,7 @@ internal class KtorHttpClient(
             logger.error("POST request timeout for $url", e)
             Err(ServiceError.TimeoutError("Request timed out: $url", e))
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             logger.error("POST request failed for $url", e)
             Err(ServiceError.NetworkError("Network error: ${e.message}", e))
         }
@@ -242,6 +245,7 @@ internal class KtorHttpClient(
             logger.error("GET request timeout for $url", e)
             Err(ServiceError.TimeoutError("Request timed out: $url", e))
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             logger.error("GET request failed for $url", e)
             Err(ServiceError.NetworkError("Network error: ${e.message}", e))
         }
@@ -282,6 +286,7 @@ internal class KtorHttpClient(
             logger.error("POST form request timeout for $url", e)
             Err(ServiceError.TimeoutError("Request timed out: $url", e))
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             logger.error("POST form request failed for $url", e)
             Err(ServiceError.NetworkError("Network error: ${e.message}", e))
         }
@@ -324,6 +329,7 @@ internal class KtorHttpClient(
             logger.error("POST form bytes request timeout for $url", e)
             Err(ServiceError.TimeoutError("Request timed out: $url", e))
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             logger.error("POST form bytes request failed for $url", e)
             Err(ServiceError.NetworkError("Network error: ${e.message}", e))
         }
@@ -350,6 +356,7 @@ internal class KtorHttpClient(
             logger.error("GET bytes request timeout for $url", e)
             Err(ServiceError.TimeoutError("Request timed out: $url", e))
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             logger.error("GET bytes request failed for $url", e)
             Err(ServiceError.NetworkError("Network error: ${e.message}", e))
         }

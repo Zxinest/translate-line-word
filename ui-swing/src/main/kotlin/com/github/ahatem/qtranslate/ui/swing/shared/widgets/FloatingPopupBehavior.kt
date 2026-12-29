@@ -260,6 +260,13 @@ class FloatingPopupBehavior(
     /** Set by the owner whenever the user pins or unpins; nothing auto-hides while pinned. */
     var isPinned: Boolean = false
 
+    /** A pending primary translation has no reading time to count down yet. */
+    var idleSuspended: Boolean = false
+        set(value) {
+            field = value
+            if (value) stopIdleHide()
+        }
+
     /** True while the pointer is inside the window. */
     var isPointerOver: Boolean = false
         private set
@@ -285,16 +292,16 @@ class FloatingPopupBehavior(
 
     fun startIdleHide() {
         stopIdleHide()
-        if (isPinned) return
+        if (isPinned || idleSuspended) return
         idleTimer = Timer(idleDelayMs().coerceAtLeast(500)) { event ->
             (event.source as Timer).stop()
-            if (isPinned) return@Timer
+            if (isPinned || idleSuspended) return@Timer
             fadeTo(0f, idleFadeMs)
             // Held, so stopIdleHide can cancel it. Left anonymous, a popup that had begun fading
             // closed itself regardless of the user moving back onto it or reopening it.
             idleCloseTimer = Timer(idleFadeMs + 20) { closeEvent ->
                 (closeEvent.source as Timer).stop()
-                if (!isPinned) onIdleExpired()
+                if (!isPinned && !idleSuspended) onIdleExpired()
             }.apply { isRepeats = false; start() }
         }.apply { isRepeats = false; start() }
     }

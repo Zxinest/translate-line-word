@@ -2,16 +2,23 @@ package com.github.ahatem.qtranslate.app
 
 import com.github.ahatem.qtranslate.api.language.LanguageCode
 import com.github.ahatem.qtranslate.api.plugin.NotificationType
+import com.github.ahatem.qtranslate.core.main.mvi.MainState
 import com.github.ahatem.qtranslate.core.settings.data.Configuration
 import com.github.ahatem.qtranslate.core.settings.data.SettingsRepository
 import com.github.ahatem.qtranslate.core.settings.system.WindowsStartupRegistration
+import com.github.ahatem.qtranslate.core.shared.logging.LoggerFactory
 import com.github.ahatem.qtranslate.core.shared.notification.AppNotification
 import com.github.ahatem.qtranslate.core.shared.notification.NotificationCode
 import com.github.ahatem.qtranslate.core.shared.AppConstants
 import com.github.ahatem.qtranslate.ui.swing.main.MainAppFrame
+import com.github.ahatem.qtranslate.ui.swing.main.menus.StandbyTray
 import com.github.ahatem.qtranslate.ui.swing.shared.icon.IconSet
 import com.github.michaelbull.result.fold
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -31,14 +38,7 @@ fun main(args: Array<String>) = runBlocking {
         return@runBlocking
     }
 
-    var frame: MainAppFrame? = null
-    // Set when a second launch's FOCUS request arrives before `frame` exists (possible during
-    // the brief window between acquiring the instance lock and the frame being constructed on
-    // the EDT). Both this flag and `frame` are only ever read or written from within
-    // `invokeLater` blocks, so they are effectively EDT-confined despite FOCUS itself arriving
-    // on SingleInstanceGuard's accept thread.
-    var pendingFocusRequest = false
-
+    val focus = DesktopFocus()
     // A login launch registered by WindowsStartupRegistration carries `--startup`; a manual
     // launch never does — even with `launchOnSystemStartup` enabled — so the setting alone
     // must never decide visibility (#226).
@@ -52,11 +52,7 @@ fun main(args: Array<String>) = runBlocking {
 
     if (!SingleInstanceGuard.tryLock(onFocusRequested = {
             SwingUtilities.invokeLater {
-                // Same canonical presentation as the tray and global hotkey (#216). A request
-                // this early, before the frame is built, is remembered instead of dropped, and
-                // consumed once the frame is assigned below.
-                val current = frame
-                if (current != null) current.showAndFocus() else pendingFocusRequest = true
+                focus.request()
             }
         })) {
         return@runBlocking
@@ -118,14 +114,82 @@ fun main(args: Array<String>) = runBlocking {
 
     logger.info("Configuration loaded: theme=${initialConfig.themeId}, scale=${initialConfig.uiScale}")
 
+    val stores = ProfileStores(appData, logFactory)
+    var config = initialConfig
+    var hidden = startHidden
+    var editor: MainState? = null
+    while (true) {
+        val standby = runDesktopSession(
+            config, hidden, editor, focus, dataLayout, logFactory, settingsRepo, stores, configLoadTimedOut
+        )
+        val action = standby.tray.awaitAction()
+        SwingUtilities.invokeAndWait { standby.tray.remove() }
+        if (action == StandbyTray.Action.EXIT) {
+            if (standby.config.clearHistoryOnExit) {
+                runCatching { stores.history.clearHistory() }.onFailure { logger.error("History cleanup failed", it) }
+            }
+            exitProcess(0)
+        }
+        config = standby.config
+        hidden = !standby.wasVisible
+        editor = standby.editor
+        configLoadTimedOut = false
+    }
+}
+
+// EDT only. A second launch must never wake a paused session or queue a delayed show.
+internal class DesktopFocus {
+    private var show: (() -> Unit)? = null
+    private var starting = true
+    private var pending = false
+
+    fun request() {
+        if (starting) pending = true else show?.invoke()
+    }
+
+    fun attach(present: () -> Unit) {
+        show = present
+        starting = false
+        if (pending) present()
+        pending = false
+    }
+
+    fun detach() {
+        show = null
+    }
+}
+
+private data class Standby(
+    val tray: StandbyTray,
+    val config: Configuration,
+    val editor: MainState,
+    val wasVisible: Boolean,
+    val uiJob: Job
+)
+
+private suspend fun runDesktopSession(
+    initialConfig: Configuration,
+    startHidden: Boolean,
+    editor: MainState?,
+    focus: DesktopFocus,
+    dataLayout: ResolvedAppData,
+    logFactory: LoggerFactory,
+    settingsRepo: SettingsRepository,
+    stores: ProfileStores,
+    configLoadTimedOut: Boolean
+): Standby {
+    val logger = logFactory.getLogger("Main")
+    val paused = CompletableDeferred<Standby>()
     val deps = buildDependencies(
-        appData          = appData,
+        appData          = dataLayout.userDataRoot,
+        stores           = stores,
+        restoredEditor   = editor,
         loggerFactory    = logFactory,
         settingsRepo     = settingsRepo,
         initialConfig    = initialConfig,
         installationRoot = dataLayout.installationRoot
     )
-    AppUiSetup.apply(initialConfig, deps.themeManager)
+    if (editor == null) AppUiSetup.apply(initialConfig, deps.themeManager)
 
     // The single owner of application exit: every real exit route funnels into this through
     // MainAppFrame's onApplicationExit callback below.
@@ -223,7 +287,7 @@ fun main(args: Array<String>) = runBlocking {
         IconSet.installTo(deps.appDataDirectory, dataLayout.installationRoot)
         IconSet.use(deps.settingsStore.state.value.workingConfiguration.iconSetId)
 
-        frame = MainAppFrame(
+        val frame = MainAppFrame(
             mainStore        = deps.mainStore,
             settingsStore    = deps.settingsStore,
             iconManager      = deps.iconManager,
@@ -240,24 +304,54 @@ fun main(args: Array<String>) = runBlocking {
                     failure = { Result.failure(IllegalStateException(it.message)) }
                 )
             },
-            onApplicationExit = { size, position -> applicationShutdown.requestShutdown(size, position) }
+            onApplicationExit = { size, position -> applicationShutdown.requestShutdown(size, position) },
+            onPause = { tray, size, position, visible, uiJob ->
+                focus.detach()
+                val saved = deps.settingsStore.state.value.originalConfiguration
+                val snapshot = deps.mainStore.editorSnapshot()
+                deps.appScope.cancel()
+                paused.complete(
+                    Standby(
+                        tray, saved.copy(mainWindowSize = size, mainWindowPosition = position),
+                        snapshot, visible, uiJob
+                    )
+                )
+            }
         )
         logger.info("Main window launched")
 
-        // A FOCUS request from a second launch that arrived before this frame existed, consumed
-        // exactly once, same presentation as a normal FOCUS or the global hotkey (#216).
-        if (pendingFocusRequest) {
-            pendingFocusRequest = false
-            frame.showAndFocus()
-        }
+        focus.attach(frame::showAndFocus)
     }
 
     logger.info("Loading plugins...")
-    deps.appScope.launch {
+    val discovery = deps.appScope.launch {
         runCatching { deps.pluginManager.loadAndProcessPlugins() }
             .onSuccess { logger.info("Plugins loaded successfully") }
-            .onFailure { e -> logger.error("Failed to load plugins", e) }
+            .onFailure {
+                if (it !is CancellationException) logger.error("Failed to load plugins", it)
+                throw CancellationException("Plugin discovery incomplete").apply { initCause(it) }
+            }
     }
 
-    Thread.currentThread().join()
+    val standby = paused.await()
+    deps.stopForStandby(discovery)
+    standby.uiJob.join()
+    runCatching {
+        deps.settingsStore.persistScopedUpdateAndAwait {
+            it.copy(mainWindowSize = standby.config.mainWindowSize, mainWindowPosition = standby.config.mainWindowPosition)
+        }
+    }.onFailure { logger.error("Could not save window bounds", it) }
+    logger.info("Standby ready")
+    return standby.copy(config = deps.settingsStore.state.value.originalConfiguration)
+}
+
+internal suspend fun AppDependencies.stopForStandby(discovery: Job) {
+    appScope.cancel()
+    mainStore.onShutdown(exiting = false)
+    appScope.coroutineContext.job.join()
+    try {
+        pluginManager.shutdown(saveRegistry = !discovery.isCancelled)
+    } finally {
+        httpClient.close()
+    }
 }

@@ -102,6 +102,7 @@ class SelectionCapture(
     }
 
     private suspend fun copyAndRead(token: Long): CopyOutcome {
+        currentCoroutineContext().ensureActive()
         if (!simulateCopy()) {
             // Copy definitely never went through; polling would learn nothing.
             logger.warn("Copy injection failed; selection capture inconclusive")

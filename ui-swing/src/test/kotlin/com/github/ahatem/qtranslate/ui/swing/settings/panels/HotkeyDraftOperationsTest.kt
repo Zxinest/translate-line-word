@@ -17,7 +17,7 @@ class HotkeyDraftOperationsTest {
 
     @Test
     fun `legacy and modern presets identify independently of action order`() {
-        assertEquals(HotkeyPresetKind.LEGACY, HotkeyPresets.identify(HotkeyBinding.DEFAULTS))
+        assertEquals(HotkeyPresetKind.QUICK_ONLY, HotkeyPresets.identify(HotkeyBinding.DEFAULTS))
         assertEquals(HotkeyPresetKind.LEGACY, HotkeyPresets.identify(HotkeyPresets.LEGACY.reversed()))
         assertEquals(HotkeyPresetKind.MODERN, HotkeyPresets.identify(HotkeyPresets.MODERN.shuffled()))
     }
@@ -167,6 +167,7 @@ class HotkeyDraftOperationsTest {
     @Test
     fun `selecting either preset restores its exact bindings after custom`() {
         val custom = HotkeyDraftOperations.clearForCustom(Configuration.DEFAULT)
+        assertEquals(HotkeyBinding.DEFAULTS, HotkeyDraftOperations.replacePreset(custom, HotkeyPresetKind.QUICK_ONLY).hotkeys)
         assertEquals(
             HotkeyPresets.LEGACY,
             HotkeyDraftOperations.replacePreset(custom, HotkeyPresetKind.LEGACY).hotkeys

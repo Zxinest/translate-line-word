@@ -18,6 +18,7 @@ import com.github.ahatem.qtranslate.core.main.domain.usecase.TranslateStringUseC
 import com.github.ahatem.qtranslate.core.main.domain.usecase.TranslateTextUseCase
 import com.github.ahatem.qtranslate.core.main.domain.usecase.ParallelComparisonUseCase
 import com.github.ahatem.qtranslate.core.main.mvi.MainStore
+import com.github.ahatem.qtranslate.core.main.mvi.MainState
 import com.github.ahatem.qtranslate.core.plugin.PluginManager
 import com.github.ahatem.qtranslate.core.plugin.text.LocalizedPluginTextResolver
 import com.github.ahatem.qtranslate.core.plugin.text.PluginLocalization
@@ -118,7 +119,9 @@ suspend fun buildDependencies(
      * not the same folder as [appData]. Null in a portable distribution and in development runs,
      * where the two coincide.
      */
-    installationRoot: File? = null
+    installationRoot: File? = null,
+    stores: ProfileStores = ProfileStores(appData, loggerFactory),
+    restoredEditor: MainState? = null
 ): AppDependencies {
 
     // ---- 1. Coroutine scope ----
@@ -152,7 +155,7 @@ suspend fun buildDependencies(
 
     // One instance, shared: the settings dialog writes the proxy password and the plugin
     // manager reads it back when building each plugin's client.
-    val keyValueStore = PluginKeyValueStore(appData)
+    val keyValueStore = stores.pluginValues
     val appSecrets = AppSecretStore(keyValueStore)
 
     // ---- 4. Settings store + reactive config ----
@@ -173,7 +176,7 @@ suspend fun buildDependencies(
     val pluginManager = PluginManager(
         appDataDirectory            = appData,
         settingsRepository          = settingsRepo,
-        pluginFingerprintRepository = PluginFingerprintRepository(appData, Json { ignoreUnknownKeys = true; isLenient = true }),
+        pluginFingerprintRepository = stores.fingerprints,
         pluginKeyValueStore         = keyValueStore,
         loggerFactory               = loggerFactory,
         notificationBus             = notificationBus,
@@ -190,11 +193,7 @@ suspend fun buildDependencies(
 
     // ---- 6. Domain services ----
 
-    val historyRepo = HistoryRepository(
-        appDataDirectory = appData,
-        logger           = loggerFactory.getLogger("HistoryRepository"),
-        json             = Json { ignoreUnknownKeys = true; isLenient = true }
-    )
+    val historyRepo = stores.history
 
     val audioPlayer = JLayerAudioPlayer(
         scope  = appScope,
@@ -290,6 +289,7 @@ suspend fun buildDependencies(
     // ---- 9. Stores ----
 
     val mainStore = MainStore(
+        restoredEditor             = restoredEditor,
         scope                      = appScope,
         settingsState              = configState,
         historyRepository          = historyRepo,
@@ -328,4 +328,12 @@ suspend fun buildDependencies(
         notificationBus     = notificationBus,
         httpClient          = httpClient
     )
+}
+
+/** One DataStore per file for the process, including across standby/resume cycles. */
+class ProfileStores(appData: File, loggerFactory: LoggerFactory) {
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    val pluginValues = PluginKeyValueStore(appData)
+    val fingerprints = PluginFingerprintRepository(appData, json)
+    val history = HistoryRepository(appData, loggerFactory.getLogger("HistoryRepository"), json)
 }

@@ -20,6 +20,7 @@ class TrayPopupMenuTest {
         assertEquals(
             listOf(
                 "Show QTranslate",
+                "Pause",
                 null,
                 "Dictionary",
                 "Image Search",
@@ -58,6 +59,7 @@ class TrayPopupMenuTest {
                 onShowSettings = { calls += "settings" },
                 onToggleHotkeys = { calls += "hotkeys:$it" },
                 onExitApplication = { calls += "exit" },
+                onPause = { calls += "pause" },
             ),
         )
 
@@ -66,7 +68,7 @@ class TrayPopupMenuTest {
             .forEach { it.doClick() }
 
         assertEquals(
-            listOf("show", "dictionary", "image", "recognize", "document", "history", "hotkeys:false", "settings", "exit"),
+            listOf("show", "pause", "dictionary", "image", "recognize", "document", "history", "hotkeys:false", "settings", "exit"),
             calls,
         )
     }
@@ -87,6 +89,7 @@ class TrayPopupMenuTest {
                 onShowSettings = {},
                 onToggleHotkeys = { calls += it },
                 onExitApplication = {},
+                onPause = {},
             ),
         )
 
@@ -145,6 +148,7 @@ class TrayPopupMenuTest {
                 onShowSettings = {},
                 onToggleHotkeys = {},
                 onExitApplication = {},
+                onPause = {},
             ),
         )
         val items = menu.components.filterIsInstance<JMenu>().single()
@@ -154,6 +158,16 @@ class TrayPopupMenuTest {
             items[index].doClick()
             assertEquals(behavior, selected.last())
         }
+    }
+
+    @Test
+    fun `standby exposes only resume and exit`() {
+        val calls = mutableListOf<String>()
+        val menu = StandbyTrayMenu("Resume", "Exit", { calls += "resume" }, { calls += "exit" })
+        val items = menu.components.filterIsInstance<JMenuItem>()
+        assertEquals(listOf("Resume", "Exit"), items.map { it.text })
+        items.forEach { it.doClick(0) }
+        assertEquals(listOf("resume", "exit"), calls)
     }
 
     private fun createMenu(
@@ -168,6 +182,7 @@ class TrayPopupMenuTest {
             onShowSettings = {},
             onToggleHotkeys = {},
             onExitApplication = {},
+            onPause = {},
         ),
         isHotkeysEnabled: Boolean = true,
         selectionBehavior: SelectionBehavior = SelectionBehavior.SHOW_ICON,
@@ -188,6 +203,7 @@ class TrayPopupMenuTest {
             settings = "Settings",
             toggleHotkeys = "Enable Global Hotkeys",
             exit = "Exit",
+            pause = "Pause",
         ),
         isHotkeysEnabled = isHotkeysEnabled,
         selectionBehavior = selectionBehavior,

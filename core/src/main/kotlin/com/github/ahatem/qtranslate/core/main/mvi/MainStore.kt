@@ -102,7 +102,8 @@ class MainStore(
     private val lookupWordUseCase: LookupWordUseCase,
     private val searchImagesUseCase: SearchImagesUseCase,
     private val fetchInlineDefinitionUseCase: FetchInlineDefinitionUseCase,
-    private val documentTranslationUseCase: DocumentTranslationUseCase
+    private val documentTranslationUseCase: DocumentTranslationUseCase,
+    restoredEditor: MainState? = null
 ) : Store<MainState, MainIntent, MainEvent> {
 
     private var documentTranslationJob: Job? = null
@@ -116,7 +117,7 @@ class MainStore(
     private val pendingEdit = MutableStateFlow<Edit?>(null)
 
     private val _state = MutableStateFlow(
-        MainState(
+        restoredEditor ?: MainState(
             isLookupDockOpen         = settingsState.value.showDictionaryPanel,
             isQuickDictionaryPinned  = settingsState.value.isQuickDictionaryPinned,
             targetLanguage           = LanguageCode(settingsState.value.preferredTargetLanguage),
@@ -132,11 +133,11 @@ class MainStore(
         loadInitialHistory()
         observeAvailableServices()
         observeInstantTranslation()
-        observeSpellChecking()
+        observeSpellChecking(restoredEditor)
         observeTtsPlayback()
         observeComparisonConfiguration()
         observeComparisonEligibility()
-        checkForUpdates()
+        if (restoredEditor == null) checkForUpdates()
     }
 
     // -------------------------------------------------------------------------
@@ -309,10 +310,13 @@ class MainStore(
         quickTranslationComparisonPolicy(settingsState.value.isComparisonEligible(availableTranslatorIds()))
 
     @OptIn(FlowPreview::class)
-    private fun observeSpellChecking() {
+    private fun observeSpellChecking(restoredEditor: MainState?) {
         scope.launch {
             var previous: SpellCheckInput? = null
             spellCheckInputs(state, settingsState.map { it.isSpellCheckingEnabled })
+                // Never submit the restored text. An immediate edit before collection starts
+                // must still reach the spelling service.
+                .dropWhile { restoredEditor != null && it.matches(restoredEditor, it.isEnabled) }
                 .onEach { input ->
                     _state.update { it.clearSpellCorrectionsForInputChange(previous, input) }
                     previous = input
@@ -333,6 +337,7 @@ class MainStore(
     // -------------------------------------------------------------------------
 
     override fun dispatch(intent: MainIntent) {
+        if (scope.coroutineContext[Job]?.isActive == false) return
         when (intent) {
 
             // ---- Synchronous state mutations — no coroutine needed ----
@@ -938,13 +943,28 @@ class MainStore(
         _state.update { it.copy(comparisonResults = emptyList()) }
     }
 
-    suspend fun onShutdown() {
+    /** Retain only editor fields in memory. No pending requests, popups or service objects. */
+    fun editorSnapshot(): MainState = state.value.let { current ->
+        MainState(
+            inputText = current.inputText,
+            translatedText = current.translatedText,
+            extraOutputText = current.extraOutputText,
+            sourceLanguage = current.sourceLanguage,
+            targetLanguage = current.targetLanguage,
+            detectedSourceLanguage = current.detectedSourceLanguage,
+            isLookupDockOpen = current.isLookupDockOpen,
+            lookupDockTool = current.lookupDockTool,
+            isQuickDictionaryPinned = current.isQuickDictionaryPinned
+        )
+    }
+
+    suspend fun onShutdown(exiting: Boolean = true) {
         // First: a normal translation or comparison request still in flight uses plugin
         // services, and application shutdown disables plugins and closes their resources
         // right after this returns.
         supersedeTranslation()
         cancelDocumentTranslation()
-        if (settingsState.value.clearHistoryOnExit) {
+        if (exiting && settingsState.value.clearHistoryOnExit) {
             historyRepository.clearHistory()
         }
         handleTextToSpeechUseCase.shutdown()

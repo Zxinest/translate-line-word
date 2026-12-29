@@ -24,7 +24,8 @@ data class TrayMenuStrings(
     val selectionBehaviorRead: String,
     val settings: String,
     val toggleHotkeys: String,
-    val exit: String
+    val exit: String,
+    val pause: String
 )
 
 data class TrayMenuActions(
@@ -37,7 +38,8 @@ data class TrayMenuActions(
     val onSelectionBehaviorChanged: (SelectionBehavior) -> Unit,
     val onShowSettings: () -> Unit,
     val onToggleHotkeys: (Boolean) -> Unit,
-    val onExitApplication: () -> Unit
+    val onExitApplication: () -> Unit,
+    val onPause: () -> Unit
 )
 
 class TrayMenuPopup(
@@ -49,6 +51,9 @@ class TrayMenuPopup(
     init {
         add(JMenuItem(strings.showApplication).apply {
             addActionListener { actions.onShowApplication() }
+        })
+        add(JMenuItem(strings.pause).apply {
+            addActionListener { actions.onPause() }
         })
 
         add(JSeparator())
@@ -104,5 +109,19 @@ class TrayMenuPopup(
         add(JMenuItem(strings.exit).apply {
             addActionListener { actions.onExitApplication() }
         })
+    }
+}
+
+/** No active-session actions or settings are reachable from the sleeping tray. */
+internal class StandbyTrayMenu(
+    resume: String,
+    exit: String,
+    onResume: () -> Unit,
+    onExit: () -> Unit
+) : JPopupMenu() {
+    init {
+        add(JMenuItem(resume).apply { addActionListener { onResume() } })
+        addSeparator()
+        add(JMenuItem(exit).apply { addActionListener { onExit() } })
     }
 }

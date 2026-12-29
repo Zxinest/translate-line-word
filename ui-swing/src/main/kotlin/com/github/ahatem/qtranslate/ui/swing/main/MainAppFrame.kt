@@ -39,6 +39,7 @@ import com.github.ahatem.qtranslate.ui.swing.main.statusbar.NotificationPopover
 import com.github.ahatem.qtranslate.ui.swing.main.statusbar.StatusBarController
 import com.github.ahatem.qtranslate.ui.swing.update.UpdateDialog
 import com.github.ahatem.qtranslate.ui.swing.update.UpdateDialogState
+import com.github.ahatem.qtranslate.ui.swing.main.input.GlobalInputBackend
 import com.github.ahatem.qtranslate.ui.swing.main.input.InputRuntimeState
 import com.github.ahatem.qtranslate.ui.swing.main.input.LocalHotkeyRegistration
 import com.github.ahatem.qtranslate.ui.swing.main.input.PasteInjector
@@ -95,6 +96,8 @@ class MainAppFrame(
      * own application-level shutdown itself: it only reports that the user asked to exit.
      */
     private val onApplicationExit: (Size, Position) -> Unit = { _, _ -> },
+    private val onPause: ((StandbyTray, Size, Position, Boolean, Job) -> Unit)? = null,
+    inputBackendFactory: (() -> GlobalInputBackend)? = null,
     /**
      * True when this process was launched from the Windows startup registration (#226).
      *
@@ -109,6 +112,7 @@ class MainAppFrame(
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineName("MainAppFrame"))
 
     private var trayIcon: TrayIcon? = null
+    private var retiring = false
 
     private val aboutDialog by lazy { InfoDialog(this) }
     private val updateDialog by lazy { UpdateDialog(this) }
@@ -220,6 +224,7 @@ class MainAppFrame(
             onSwapLanguages = {
                 mainStore.dispatch(MainIntent.SwapLanguages)
             },
+            onRetry = { mainStore.dispatch(MainIntent.RetranslateQuickTranslate) },
             onOpenSettings = {
                 mainStore.dispatch(MainIntent.HideQuickTranslate)
                 quickTranslateDialog.isVisible = false
@@ -328,6 +333,7 @@ class MainAppFrame(
     }
 
     private val globalKeyListener = MainGlobalKeyListener(
+        backendFactory = inputBackendFactory,
         scope = appScope,
         logger = logger,
         onShowApp = { text ->
@@ -1043,7 +1049,9 @@ class MainAppFrame(
     }
 
     private fun runOnUi(block: () -> Unit) {
-        if (SwingUtilities.isEventDispatchThread()) block() else SwingUtilities.invokeLater(block)
+        if (SwingUtilities.isEventDispatchThread()) {
+            if (!retiring) block()
+        } else SwingUtilities.invokeLater { if (!retiring) block() }
     }
 
     /**
@@ -1055,6 +1063,7 @@ class MainAppFrame(
      * Focus lands in the input editor; text and state are left untouched.
      */
     fun showAndFocus() {
+        if (retiring) return
         isVisible = true
         state = NORMAL
         toFront()
@@ -1212,17 +1221,7 @@ class MainAppFrame(
 
             addMouseListener(object : MouseAdapter() {
                 override fun mouseReleased(e: MouseEvent) {
-                    if (e.isPopupTrigger) {
-                        val menu = createTrayPopupMenu()
-                        val dummy = JFrame().apply {
-                            isUndecorated = true
-                            isVisible = true
-                            setLocation(e.xOnScreen, e.yOnScreen)
-                        }
-                        menu.show(dummy, 0, 0)
-                        dummy.dispose()
-                        menu.setLocation(e.xOnScreen, e.yOnScreen - menu.height)
-                    }
+                    if (!retiring && e.isPopupTrigger) showTrayPopup(createTrayPopupMenu(), e)
                 }
 
                 override fun mouseClicked(e: MouseEvent) {
@@ -1238,7 +1237,25 @@ class MainAppFrame(
         } catch (e: AWTException) {
             logger.error("Failed to add tray icon", e)
             trayIcon = null
+            if (initiallyHidden) SwingUtilities.invokeLater { showAndFocus() }
         }
+    }
+
+    private fun enterStandby() {
+        val pause = onPause ?: return
+        val icon = trayIcon ?: return
+        if (retiring) return
+        retiring = true
+        val visible = isVisible && state != ICONIFIED
+        val standby = StandbyTray(icon, localizer)
+        trayIcon = null
+        appScope.cancel()
+        globalKeyListener.shutdown()
+        selectionTranslateButton.dispose()
+        pause(standby, Size(width, height), Position(x, y), visible, appScope.coroutineContext.job)
+        // Stop dialog-specific jobs as well as the frame's own render/clipboard workers.
+        ownedWindows.forEach { it.dispose() }
+        dispose()
     }
 
     private fun createTrayPopupMenu(): JPopupMenu {
@@ -1258,6 +1275,7 @@ class MainAppFrame(
             selectionBehaviorRead = localizer.getString("settings_general.selection_behavior_read"),
             settings = localizer.getString("system_tray_menu.settings"),
             toggleHotkeys = localizer.getString("system_tray_menu.enable_hotkeys"),
+            pause = localizer.getString("system_tray_menu.pause"),
             exit = localizer.getString("system_tray_menu.exit")
         )
 
@@ -1288,6 +1306,7 @@ class MainAppFrame(
                     SettingsIntent.ToggleSetting { it.copy(isGlobalHotkeysEnabled = enabled) }
                 )
             },
+            onPause = ::enterStandby,
             onExitApplication = { dispose() }
         )
 
@@ -1328,6 +1347,7 @@ class MainAppFrame(
             }
 
             override fun windowDeiconified(e: WindowEvent?) {
+                if (retiring) return
                 // The OS raises and activates the frame on taskbar restore; only a still-hidden
                 // frame needs forcing back into view.
                 if (!isVisible) {
@@ -1347,6 +1367,8 @@ class MainAppFrame(
              * shutdown finishes off the EDT the frame may already be disposed.
              */
             override fun windowClosed(e: WindowEvent?) {
+                if (retiring) return
+                retiring = true
                 globalKeyListener.shutdown()
                 selectionTranslateButton.dispose()
                 trayIcon?.let { SystemTray.getSystemTray().remove(it) }
@@ -1613,6 +1635,7 @@ class MainAppFrame(
     }
 
     private fun initializeGlobalHotkeys() {
+        if (retiring) return
         globalKeyListener.initialize()
         val config = settingsStore.state.value.workingConfiguration
         val saved = settingsStore.state.value.originalConfiguration

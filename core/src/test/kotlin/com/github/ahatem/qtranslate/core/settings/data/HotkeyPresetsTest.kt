@@ -4,6 +4,22 @@ import kotlin.test.Test
 import kotlin.test.assertTrue
 
 class HotkeyPresetsTest {
+    @Test
+    fun `factory and empty profile have exactly one shortcut and no double Ctrl`() {
+        for (config in listOf(Configuration.DEFAULT, Configuration())) {
+            val keys = config.hotkeys
+            kotlin.test.assertEquals(HotkeyAction.entries.toSet(), keys.map { it.action }.toSet())
+            kotlin.test.assertEquals(HotkeyAction.entries.size, keys.size)
+            assertTrue(keys.none { it.isDoubleCtrlEnabled })
+            assertTrue(keys.filterNot { it.hasBinding }.all { it.modifiers == 0 })
+            val quick = keys.single { it.hasBinding }
+            kotlin.test.assertEquals(HotkeyAction.SHOW_QUICK_TRANSLATE, quick.action)
+            kotlin.test.assertEquals(HotkeyScope.GLOBAL, quick.scope)
+            kotlin.test.assertEquals(java.awt.event.KeyEvent.VK_F, quick.keyCode)
+            kotlin.test.assertEquals(java.awt.event.InputEvent.ALT_DOWN_MASK or java.awt.event.InputEvent.SHIFT_DOWN_MASK, quick.modifiers)
+        }
+    }
+
 
     /**
      * Two different actions sharing one accelerator is a real, observable bug: whichever one

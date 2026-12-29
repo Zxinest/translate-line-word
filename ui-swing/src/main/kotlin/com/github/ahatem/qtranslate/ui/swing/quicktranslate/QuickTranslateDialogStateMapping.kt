@@ -13,7 +13,6 @@ internal fun buildQuickTranslateDialogState(
     config: Configuration,
     localizer: LocalizationManager
 ): QuickTranslateDialogState {
-    val displaySourceLanguage = mainState.detectedSourceLanguage ?: mainState.sourceLanguage
 
     val activePreset = config.getActivePreset()
     val selectedTranslatorId = activePreset?.selectedServices?.get(ServiceRole.TRANSLATOR)
@@ -28,7 +27,7 @@ internal fun buildQuickTranslateDialogState(
         isTtsPlaying = mainState.isTtsPlaying,
         definition = mainState.inlineDefinition,
 
-        sourceLanguage = displaySourceLanguage,
+        sourceLanguage = mainState.sourceLanguage,
         targetLanguage = mainState.targetLanguage,
         availableLanguages = mainState.availableLanguages,
         detectedSourceLanguage = mainState.detectedSourceLanguage,
@@ -66,6 +65,8 @@ internal fun buildQuickTranslateDialogState(
         comparisonLoadingText = localizer.getString("main_window.comparison_loading"),
         comparisonUnavailableText = localizer.getString("main_window.comparison_unavailable"),
         comparisonFailureText = localizer.getString("main_window.comparison_failure"),
+        translationFailed = mainState.translationFailed,
+        failureHint = localizer.getString("main_window.quick_failure"),
         comparisonCopyLabel = localizer.getString("main_window.comparison_copy"),
         comparisonDetailsLabel = localizer.getString("main_window.comparison_details"),
         primaryProviderName = selectedTranslator?.name ?: localizer.getString("main_window.no_translator"),

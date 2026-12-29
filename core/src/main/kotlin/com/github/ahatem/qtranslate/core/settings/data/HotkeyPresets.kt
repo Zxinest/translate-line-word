@@ -4,6 +4,7 @@ import java.awt.event.InputEvent
 import java.awt.event.KeyEvent
 
 enum class HotkeyPresetKind {
+    QUICK_ONLY,
     LEGACY,
     MODERN,
     CUSTOM
@@ -11,7 +12,7 @@ enum class HotkeyPresetKind {
 
 object HotkeyPresets {
 
-    val LEGACY: List<HotkeyBinding> = HotkeyBinding.DEFAULTS.map { it.copy() }
+    val LEGACY: List<HotkeyBinding> = HotkeyBinding.CLASSIC
 
     val MODERN: List<HotkeyBinding> = LEGACY.map { binding ->
         when (binding.action) {
@@ -52,6 +53,7 @@ object HotkeyPresets {
     }
 
     fun identify(bindings: List<HotkeyBinding>): HotkeyPresetKind = when {
+        sameBindings(bindings, HotkeyBinding.DEFAULTS) -> HotkeyPresetKind.QUICK_ONLY
         sameBindings(bindings, LEGACY) -> HotkeyPresetKind.LEGACY
         sameBindings(bindings, MODERN) -> HotkeyPresetKind.MODERN
         else -> HotkeyPresetKind.CUSTOM

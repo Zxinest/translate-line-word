@@ -302,7 +302,7 @@ class KeyboardPanel(
             JOptionPane.WARNING_MESSAGE
         ) == JOptionPane.YES_OPTION
         if (!confirmed) return
-        applyDraft(store) { it.copy(hotkeys = HotkeyPresets.LEGACY.map { binding -> binding.copy() }) }
+        applyDraft(store) { HotkeyDraftOperations.replacePreset(it, HotkeyPresetKind.QUICK_ONLY) }
     }
 
     private fun saveBinding(binding: HotkeyBinding) {
@@ -353,7 +353,7 @@ class KeyboardPanel(
 
             val showBinding = c.hotkeys.find { it.action == HotkeyAction.SHOW_MAIN_WINDOW }
             refreshShowShortcut(showBinding)
-            doubleCtrlCheck.isSelected = showBinding?.isDoubleCtrlEnabled ?: true
+            doubleCtrlCheck.isSelected = showBinding?.isDoubleCtrlEnabled ?: false
             showEditButton.isEnabled = c.isGlobalHotkeysEnabled
             showClearButton.isEnabled = c.isGlobalHotkeysEnabled && showBinding?.hasBinding == true
 
@@ -398,6 +398,7 @@ class KeyboardPanel(
     }
 
     private fun presetLabel(preset: HotkeyPresetKind): String = when (preset) {
+        HotkeyPresetKind.QUICK_ONLY -> localizationManager.getString("settings_hotkeys.preset_quick_only")
         HotkeyPresetKind.LEGACY -> localizationManager.getString("settings_hotkeys.preset_legacy")
         HotkeyPresetKind.MODERN -> localizationManager.getString("settings_hotkeys.preset_modern")
         HotkeyPresetKind.CUSTOM -> localizationManager.getString("settings_hotkeys.preset_custom")

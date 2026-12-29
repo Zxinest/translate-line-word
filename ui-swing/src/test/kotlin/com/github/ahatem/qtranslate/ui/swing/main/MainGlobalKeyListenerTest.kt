@@ -37,6 +37,22 @@ import kotlin.test.assertTrue
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainGlobalKeyListenerTest {
+    @Test
+    fun `factory settings register only Alt Shift F without raw keyboard observation`() = runTest {
+        val harness = Harness(scope = this, captureFactory = successCapture("word"))
+        val config = com.github.ahatem.qtranslate.core.settings.data.Configuration.DEFAULT
+        harness.set(InputRuntimeState(bindings = config.hotkeys, globalHotkeysEnabled = config.isGlobalHotkeysEnabled))
+        harness.listener.initialize()
+        advanceUntilIdle()
+        assertEquals(1, harness.backend.lastApplied().size)
+        assertEquals(setOf("alt", "shift", "KeyF"), harness.backend.lastApplied().single().accelerator.split('+').toSet())
+        assertTrue(harness.listener.getLocalBindings().isEmpty())
+        assertEquals(false, harness.backend.rawMask?.first)
+        harness.emitHotkey(HotkeyAction.SHOW_QUICK_TRANSLATE)
+        advanceUntilIdle()
+        assertEquals(listOf("word"), harness.quickQueries)
+    }
+
 
     /**
      * A registration token no native registration can hold: tokens are minted from 1 upwards, so

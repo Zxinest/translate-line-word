@@ -200,9 +200,9 @@ Hotkeys are data-driven — stored in `Configuration.hotkeys` as `List<HotkeyBin
 
 Global input runs on **QInput** (`ui-swing/.../main/input/QInputBackend.kt`), a native runtime accessed through the `GlobalInputBackend` interface. `MainGlobalKeyListener` owns the boundary between the two scopes and the backend: it derives the desired `GLOBAL` registration set from the current bindings, reconciles it against the backend through a `HotkeyRegistrationLedger` — so a registration the platform refuses to release stays non-dispatchable instead of silently firing — and exposes `LOCAL` bindings via `getLocalBindings()` for `MainAppFrame` to register on the `rootPane`.
 
-`SHOW_MAIN_WINDOW` is always `GLOBAL` and special-cased: it fires on a double-Ctrl sequence tracked from raw key events by `DoubleCtrlDetector`, not a registered KeyStroke.
+`SHOW_MAIN_WINDOW` has an optional double-Ctrl trigger tracked from raw key events by `DoubleCtrlDetector`. The default preset disables it.
 
-**Hotkey presets** (`HotkeyPresets.LEGACY`, `HotkeyPresets.MODERN`) are ready-made binding sets a user can switch to from Settings → Hotkeys. `HotkeyPresets.identify()` compares the current bindings against both and reports `HotkeyPresetKind.CUSTOM` the moment they diverge from either — there is no persisted "which preset am I on" flag, it is always derived from the bindings themselves.
+**Hotkey presets** include `HotkeyBinding.DEFAULTS` (only global Alt+Shift+F for Quick Translate), `HotkeyPresets.LEGACY` and `HotkeyPresets.MODERN`. `HotkeyPresets.identify()` derives the preset from the bindings and returns `CUSTOM` if none match.
 
 ---
 

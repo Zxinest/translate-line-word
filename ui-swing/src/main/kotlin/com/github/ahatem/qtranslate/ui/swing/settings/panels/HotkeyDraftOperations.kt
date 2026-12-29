@@ -17,6 +17,7 @@ internal object HotkeyDraftOperations {
 
     fun replacePreset(configuration: Configuration, preset: HotkeyPresetKind): Configuration =
         when (preset) {
+            HotkeyPresetKind.QUICK_ONLY -> configuration.copy(hotkeys = HotkeyBinding.DEFAULTS)
             HotkeyPresetKind.LEGACY -> configuration.copy(hotkeys = HotkeyPresets.LEGACY.map { it.copy() })
             HotkeyPresetKind.MODERN -> configuration.copy(hotkeys = HotkeyPresets.MODERN.map { it.copy() })
             HotkeyPresetKind.CUSTOM -> clearForCustom(configuration)

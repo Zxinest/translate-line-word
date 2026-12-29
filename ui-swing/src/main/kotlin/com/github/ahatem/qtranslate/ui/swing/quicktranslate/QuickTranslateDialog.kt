@@ -25,7 +25,7 @@ import com.github.ahatem.qtranslate.ui.swing.main.output.ProviderStatus
 import com.github.ahatem.qtranslate.ui.swing.main.output.TranslationProviderState
 import java.awt.*
 import java.awt.event.*
-import java.util.concurrent.atomic.AtomicBoolean
+import com.github.ahatem.qtranslate.ui.swing.main.output.primaryProviderStatus
 import javax.swing.*
 import javax.swing.border.EmptyBorder
 import kotlin.math.abs
@@ -54,7 +54,8 @@ class QuickTranslateDialog(
     private val onSourceLanguageSelected: (LanguageCode) -> Unit = {},
     private val onTargetLanguageSelected: (LanguageCode) -> Unit = {},
     private val onSwapLanguages: () -> Unit = {},
-    private val onOpenSettings: () -> Unit = {}
+    private val onOpenSettings: () -> Unit = {},
+    private val onRetry: () -> Unit = {}
 ) : JDialog(null as Frame?, ModalityType.MODELESS), Renderable<QuickTranslateDialogState> {
 
     private companion object {
@@ -122,6 +123,11 @@ class QuickTranslateDialog(
     private val pinButton = createToolbarButton(iconManager, Icons.PIN, 14)
     private val listenButton = createToolbarButton(iconManager, Icons.SPEAK, 14)
     private val copyButton = createToolbarButton(iconManager, Icons.COPY, 14)
+    private val copyIcon = copyButton.icon
+    private val retryButton = createToolbarButton(iconManager, Icons.TRANSLATE, 14).apply {
+        isVisible = false
+        addActionListener { onRetry() }
+    }
     private val settingsButton = createToolbarButton(iconManager, Icons.SETTINGS, 14)
     private val closeButton = createToolbarButton(iconManager, Icons.CLOSE, 16)
 
@@ -190,8 +196,8 @@ class QuickTranslateDialog(
     private var currentConfig: DialogConfig? = null
     private var comparisonSizingEnabled = false
 
-    /** True while the popup has been asked for but is waiting for something worth showing. */
-    private var pendingShow = false
+    private var wasLoading = false
+    private var lastText = ""
 
     /** The trigger this popup last reacted to; see [QuickTranslateDialogState.triggerCount]. */
     private var lastTriggerCount = 0
@@ -236,69 +242,59 @@ class QuickTranslateDialog(
 
     // Render entrypoint
     override fun render(state: QuickTranslateDialogState) {
-        val wasVisible = isVisible
-        val visibilityChanged = wasVisible != state.isVisible
-
-        if (visibilityChanged) {
-            if (state.isVisible) {
-                currentConfig = state.config
-                wasManuallyMoved = false
-
-                updateContent(state)
-
-                // Nothing to show yet, so nothing is shown. Opening now would put a popup on
-                // screen sized to an empty string — a sliver that then jumps to full size when
-                // the translation lands. The loading indicator covers the wait instead, and the
-                // popup appears once, already the right size.
-                if (state.isLoading && state.translatedText.isBlank()) {
-                    pendingShow = true
-                    return
-                }
-                showNow(state)
-            } else {
-                pendingShow = false
-                hideDialog()
-            }
+        if (!state.isVisible) {
+            hideDialog()
+            lastText = ""
+            wasLoading = false
             return
         }
+        // The standalone progress indicator covers the first request.
+        if (!isVisible && state.isLoading && state.translatedText.isBlank()) return
 
-        if (!isVisible) {
-            // A deferred open, now that the result has arrived — or failed, which also deserves
-            // to be shown rather than left waiting forever.
-            if (pendingShow && state.isVisible && (!state.isLoading || state.translatedText.isNotBlank())) {
-                currentConfig = state.config
-                updateContent(state)
-                showNow(state)
-            }
-            return
-        }
-
-        val pinStateChanged = this.isPinned != state.isPinned
+        val opening = !isVisible
+        val pinChanged = isPinned != state.isPinned
         val retriggered = lastTriggerCount != state.triggerCount
+        val primaryChanged = opening || retriggered || wasLoading != state.isLoading || lastText != state.translatedText
+        currentConfig = state.config
+        popup.idleSuspended = state.isLoading
+        wasLoading = state.isLoading
+        lastText = state.translatedText
         lastTriggerCount = state.triggerCount
-
         updateContent(state)
+        if (opening) {
+            wasManuallyMoved = false
+            updatePinButtonStyle(isPinned)
+        } else if (pinChanged) handlePinState(state)
 
-        if (pinStateChanged) handlePinState(state)
-
-        // Asked for again while already open: refresh in place, come back to full opacity, and
-        // restart the countdown. Re-sized for the new text, since it is a different translation.
-        if (retriggered) {
+        if (primaryChanged) {
+            resetCopyFeedback()
+            if (state.isLoading) {
+                stopIdleHide()
+            } else {
+                // Size for the completed translation, never for the intervening empty string.
+                if (!isDragging && !isResizing && (opening || state.config.autoSizeEnabled)) {
+                    applySize(state.translatedText)
+                    if (!opening) keepOnScreen()
+                }
+                quickBoard.primaryProviderView.textPaneForTest().caretPosition = 0
+                SwingUtilities.invokeLater { resultsView.viewport.viewport.viewPosition = Point() }
+                if (!opening && !popup.isPointerOver) startIdleHide()
+            }
+        }
+        if (opening) {
+            applyPosition()
+            showDialog()
+        } else if (retriggered) {
             fadeTo(1f, FADE_MS)
-            if (!isResizing && !isDragging) applySize(state.translatedText)
-            popup.noteActivity()
             toFront()
         }
     }
 
-    /** Sizes the popup for the text it is about to show, then puts it on screen. */
-    private fun showNow(state: QuickTranslateDialogState) {
-        pendingShow = false
-        wasManuallyMoved = false
-        lastTriggerCount = state.triggerCount
-        applySize(state.translatedText)
-        applyPosition()
-        showDialog()
+    private fun keepOnScreen() {
+        val screen = graphicsConfiguration.bounds
+        val left = x.coerceIn(screen.x, screen.x + (screen.width - width).coerceAtLeast(0))
+        val top = y.coerceIn(screen.y, screen.y + (screen.height - height).coerceAtLeast(0))
+        if (x != left || y != top) setLocation(left, top)
     }
 
     // Full content sync. Sibling provider completion only refreshes that provider in
@@ -341,12 +337,13 @@ class QuickTranslateDialog(
             )
         )
 
-        pinButton.toolTipText = withShortcut(
-            if (state.isPinned) state.strings.unpinTooltip else state.strings.pinTooltip,
-            KeyEvent.VK_P
-        )
+        pinButton.toolTipText = if (state.isPinned) state.strings.unpinTooltip else state.strings.pinTooltip
         copyButton.toolTipText = withShortcut(state.strings.copyTooltip, KeyEvent.VK_C)
-        swapButton.toolTipText = withShortcut(state.strings.swapTooltip, KeyEvent.VK_S)
+        swapButton.toolTipText = state.strings.swapTooltip
+        retryButton.isVisible = state.translationFailed && !state.isLoading
+        retryButton.toolTipText = localizationManager.getString("main_window.quick_retry")
+        retryButton.accessibleContext.accessibleName = retryButton.toolTipText
+        copyButton.isVisible = !retryButton.isVisible
         closeButton.toolTipText = state.strings.closeTooltip
 
         // Becomes a stop button while speech is playing, as it does in the main window. Pressing
@@ -359,10 +356,7 @@ class QuickTranslateDialog(
             14,
             14
         )
-        listenButton.toolTipText = withShortcut(
-            if (playing) state.strings.stopListeningTooltip else state.strings.listenTooltip,
-            KeyEvent.VK_E
-        )
+        listenButton.toolTipText = if (playing) state.strings.stopListeningTooltip else state.strings.listenTooltip
 
         listenButton.isEnabled = playing || (state.actionsState.canListen && !state.isLoading)
         copyButton.isEnabled = state.actionsState.canCopy && !state.isLoading
@@ -370,11 +364,7 @@ class QuickTranslateDialog(
 
     private fun renderProviders(state: QuickTranslateDialogState) {
         val selectedId = state.translatorSelectorState.selectedTranslatorId
-        val primaryStatus = when {
-            state.translatedText.isNotBlank() -> ProviderStatus.SUCCESS
-            state.isLoading -> ProviderStatus.LOADING
-            else -> ProviderStatus.PLACEHOLDER
-        }
+        val primaryStatus = primaryProviderStatus(state.translatedText, state.isLoading, state.translationFailed)
         val primaryState = TranslationProviderState(
             serviceId = selectedId ?: "",
             serviceName = state.primaryProviderInfo?.name ?: state.primaryProviderName,
@@ -385,6 +375,7 @@ class QuickTranslateDialog(
             text = state.translatedText,
             loadingText = state.strings.loadingText,
             failureText = state.comparisonFailureText,
+            errorMessage = state.failureHint.takeIf { state.translationFailed },
             copyLabel = state.comparisonCopyLabel,
             listenLabel = state.strings.listenTooltip,
             stopLabel = state.strings.stopListeningTooltip,
@@ -611,19 +602,21 @@ class QuickTranslateDialog(
         }
     }
 
-    // Copy feedback: small animation reuse
+    private fun resetCopyFeedback() {
+        copyFeedbackTimer?.stop()
+        copyFeedbackTimer = null
+        copyButton.icon = copyIcon
+        copyButton.foreground = null
+    }
+
     private fun showCopyFeedback() {
         copyFeedbackTimer?.stop()
-
-        val originalIcon = copyButton.icon
         val checkIcon = iconManager.getIcon(Icons.CHECK, 13, 13)
         copyButton.icon = (checkIcon as FlatSVGIcon).applyForegroundColorFilter()
         copyButton.foreground = UIManager.getColor("Button.successForeground") ?: Color(34, 197, 94)
 
         copyFeedbackTimer = Timer(COPY_FEEDBACK_DURATION_MS) {
-            copyButton.icon = originalIcon
-            copyButton.foreground = null
-            (it.source as Timer).stop()
+            resetCopyFeedback()
         }.apply {
             isRepeats = false
             start()
@@ -666,6 +659,7 @@ class QuickTranslateDialog(
             add(pinButton)
             add(listenButton)
             add(copyButton)
+            add(retryButton)
             add(settingsButton)
 
             add(Box.createRigidArea(Dimension(6, 0)))
@@ -787,31 +781,11 @@ class QuickTranslateDialog(
             JComponent.WHEN_IN_FOCUSED_WINDOW
         )
 
-        // Escape was the only key this popup answered to, so every action needed the mouse.
-        //
-        // Registered WHEN_IN_FOCUSED_WINDOW, which Swing consults *after* the focused component's
-        // own bindings. That matters for Ctrl+C: with a selection in the output pane the pane's
-        // own copy wins, and this one only takes over when nothing is selected, which is when
-        // "copy" can only sensibly mean the whole translation.
+        // Preserve normal Copy semantics. No application-specific shortcuts bypass settings.
         val menuMask = Toolkit.getDefaultToolkit().menuShortcutKeyMaskEx
         rootPane.registerKeyboardAction(
-            { onCopy(); showCopyFeedback() },
+            { if (copyButton.isEnabled && copyButton.isVisible) copyButton.doClick(0) },
             KeyStroke.getKeyStroke(KeyEvent.VK_C, menuMask),
-            JComponent.WHEN_IN_FOCUSED_WINDOW
-        )
-        rootPane.registerKeyboardAction(
-            { if (currentIsTtsPlaying) onStopListening() else onListen() },
-            KeyStroke.getKeyStroke(KeyEvent.VK_E, menuMask),
-            JComponent.WHEN_IN_FOCUSED_WINDOW
-        )
-        rootPane.registerKeyboardAction(
-            { onSwapLanguages() },
-            KeyStroke.getKeyStroke(KeyEvent.VK_S, menuMask),
-            JComponent.WHEN_IN_FOCUSED_WINDOW
-        )
-        rootPane.registerKeyboardAction(
-            { onPinToggled() },
-            KeyStroke.getKeyStroke(KeyEvent.VK_P, menuMask),
             JComponent.WHEN_IN_FOCUSED_WINDOW
         )
     }

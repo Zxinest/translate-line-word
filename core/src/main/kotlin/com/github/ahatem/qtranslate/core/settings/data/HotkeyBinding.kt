@@ -1,6 +1,8 @@
 package com.github.ahatem.qtranslate.core.settings.data
 
 import kotlinx.serialization.Serializable
+import java.awt.event.InputEvent
+import java.awt.event.KeyEvent
 import javax.swing.KeyStroke
 
 /**
@@ -16,17 +18,17 @@ enum class HotkeyAction {
     REPLACE_WITH_TRANSLATION,  // Rob #2 / Davide — translate and replace selected text
     CYCLE_TARGET_LANGUAGE,     // Yan #3 — cycle through available target languages
     SHOW_DICTIONARY,           // open floating dictionary popup
-    SHOW_IMAGES,               // open floating image popup (default: Ctrl+Shift+Q, GLOBAL)
-    TRANSLATE,                 // trigger translation (default: Ctrl+Enter, LOCAL)
-    FOCUS_INPUT,               // move keyboard focus to the input text pane (default: Alt+1, LOCAL)
-    FOCUS_OUTPUT,              // move keyboard focus to the output text pane (default: Alt+2, LOCAL)
-    FOCUS_EXTRA_OUTPUT,        // move keyboard focus to the extra-output pane (default: Alt+3, LOCAL)
-    COPY_TRANSLATION,          // copy the translated text (default: Ctrl+Shift+C, LOCAL)
-    CLEAR_INPUT,               // clear the input pane (default: Ctrl+Shift+X, LOCAL)
-    SWAP_LANGUAGES,            // swap source and target languages (default: Ctrl+Shift+S, LOCAL)
-    OPEN_SETTINGS,             // open the settings dialog (default: Ctrl+Comma, LOCAL)
-    SHOW_HISTORY,              // open the translation history dialog (default: Ctrl+Shift+H, LOCAL)
-    TRANSLATE_DOCUMENT         // open the document translation dialog (default: Ctrl+Shift+D, LOCAL)
+    SHOW_IMAGES,               // open floating image popup
+    TRANSLATE,                 // trigger translation
+    FOCUS_INPUT,               // move keyboard focus to the input text pane
+    FOCUS_OUTPUT,              // move keyboard focus to the output text pane
+    FOCUS_EXTRA_OUTPUT,        // move keyboard focus to the extra-output pane
+    COPY_TRANSLATION,          // copy the translated text
+    CLEAR_INPUT,               // clear the input pane
+    SWAP_LANGUAGES,            // swap source and target languages
+    OPEN_SETTINGS,             // open the settings dialog
+    SHOW_HISTORY,              // open the translation history dialog
+    TRANSLATE_DOCUMENT         // open the document translation dialog
 }
 
 /**
@@ -74,7 +76,7 @@ data class HotkeyBinding(
         if (hasBinding) KeyStroke.getKeyStroke(keyCode, modifiers) else null
 
     companion object {
-        val DEFAULTS: List<HotkeyBinding> = listOf(
+        internal val CLASSIC: List<HotkeyBinding> = listOf(
             // SHOW_MAIN_WINDOW: double-Ctrl via raw key events — no KeyStroke, always GLOBAL
             HotkeyBinding(HotkeyAction.SHOW_MAIN_WINDOW,         keyCode = 0,                                          modifiers = 0,                                         scope = HotkeyScope.GLOBAL, isDoubleCtrlEnabled = true),
             HotkeyBinding(HotkeyAction.SHOW_QUICK_TRANSLATE,     keyCode = java.awt.event.KeyEvent.VK_Q,               modifiers = java.awt.event.InputEvent.CTRL_DOWN_MASK,  scope = HotkeyScope.GLOBAL),
@@ -99,5 +101,16 @@ data class HotkeyBinding(
             HotkeyBinding(HotkeyAction.SHOW_HISTORY,             keyCode = java.awt.event.KeyEvent.VK_H,                modifiers = java.awt.event.InputEvent.CTRL_DOWN_MASK or java.awt.event.InputEvent.SHIFT_DOWN_MASK, scope = HotkeyScope.LOCAL),
             HotkeyBinding(HotkeyAction.TRANSLATE_DOCUMENT,       keyCode = java.awt.event.KeyEvent.VK_D,                modifiers = java.awt.event.InputEvent.CTRL_DOWN_MASK or java.awt.event.InputEvent.SHIFT_DOWN_MASK, scope = HotkeyScope.LOCAL),
         )
+
+        // Keep every action and its scope editable. Double Ctrl is a separate trigger.
+        val DEFAULTS: List<HotkeyBinding> = CLASSIC.map { binding ->
+            if (binding.action == HotkeyAction.SHOW_QUICK_TRANSLATE) {
+                binding.copy(
+                    keyCode = KeyEvent.VK_F,
+                    modifiers = InputEvent.ALT_DOWN_MASK or InputEvent.SHIFT_DOWN_MASK,
+                    isDoubleCtrlEnabled = false
+                )
+            } else binding.copy(keyCode = 0, modifiers = 0, isDoubleCtrlEnabled = false)
+        }
     }
 }

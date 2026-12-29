@@ -55,7 +55,9 @@ data class QuickTranslateDialogState(
     val primaryBadge: String = "PRIMARY",
     val primaryProviderInfo: ServiceInfo? = null,
     val comparisonProviderInfos: Map<String, ServiceInfo> = emptyMap(),
-    val comparisonsEnabled: Boolean = false
+    val comparisonsEnabled: Boolean = false,
+    val translationFailed: Boolean = false,
+    val failureHint: String = ""
 ) : UiState
 
 /**

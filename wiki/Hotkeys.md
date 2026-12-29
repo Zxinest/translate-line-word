@@ -1,7 +1,7 @@
 # Hotkeys
 
-QTranslate is built around being usable entirely from the keyboard. Every action has a hotkey, and
-every hotkey can be rebound from **Settings → Keyboard & Hotkeys**.
+Select text and press **Alt+Shift+F** to open Quick Translate. All other configurable actions
+start unbound. Assign shortcuts under **Settings → Keyboard & Hotkeys**.
 
 ## Global vs. app-local
 
@@ -13,20 +13,19 @@ Each hotkey has a scope:
   clearing the input, swapping languages, or opening settings, so the combination doesn't get taken
   away from every other application on your system.
 
-**Show main window** is a special case: instead of a configurable key combination, it fires on a
-double press of Ctrl (press Ctrl twice in quick succession). This can be turned off in Keyboard &
-Hotkeys if you don't want it.
+**Show main window** has an optional Double Ctrl trigger. It is off by default.
 
 ## Presets
 
 Rather than rebind everything by hand, pick a preset from the dropdown at the top of Keyboard &
 Hotkeys:
 
+- **Quick Translate only** (default) binds only global `Alt+Shift+F` and disables Double Ctrl.
 - **Legacy QTranslate** — the original QTranslate key scheme (`Ctrl+Q` for Quick Translate, `Ctrl+E`
   to listen, `Ctrl+I` for OCR, and so on).
 - **Modern** — an alternate scheme that moves most popup-opening actions onto `Ctrl+Shift+<letter>`
   combinations.
-- **Custom** — shown automatically the moment your bindings no longer match either preset exactly.
+- **Custom** — shown automatically when your bindings no longer match any preset.
   There's nothing to select for Custom; it just reflects what you've changed.
 
 Switching presets replaces every binding at once. If you only want to change one action, edit it
